@@ -3,6 +3,20 @@
 Client di posta desktop in **Rust + Tauri 2**: un "core" in Rust che gestisce la posta e un'interfaccia web.
 Usa solo protocolli standard (IMAP, SMTP, OAuth 2.0), senza server di terze parti tra te e la tua posta.
 
+## Download
+
+| Sistema | Ultima versione |
+| --- | --- |
+| macOS (Apple Silicon e Intel) | [Sail-macOS.dmg](https://github.com/stackoverfio/sail/releases/latest/download/Sail-macOS.dmg) |
+| Windows 10/11 (64 bit) | [Sail-Windows-setup.exe](https://github.com/stackoverfio/sail/releases/latest/download/Sail-Windows-setup.exe) |
+
+Tutte le versioni sono nelle [Release](https://github.com/stackoverfio/sail/releases). Una volta installato,
+Sail si aggiorna da solo.
+
+Su macOS l'app non è notarizzata da Apple: al primo avvio fai clic destro su Sail → **Apri**. Se macOS
+dice che l'app è danneggiata, lancia `xattr -dr com.apple.quarantine /Applications/Sail.app` nel Terminale.
+Su Windows, se compare SmartScreen, scegli **Ulteriori informazioni** → **Esegui comunque**.
+
 ## Avvio
 
 ```bash

@@ -49,3 +49,19 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: '${{ matrix.args }} --features custom-protocol --config {"bundle":{"createUpdaterArtifacts":true}}'
+
+  # Copie con nome fisso, per i link "ultima versione" del README.
+  stable-links:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir out
+          gh release download "$TAG" -R "$REPO" -p '*_universal.dmg' -p '*-setup.exe' -D out
+          mv out/*_universal.dmg out/Sail-macOS.dmg
+          mv out/*-setup.exe out/Sail-Windows-setup.exe
+          gh release upload "$TAG" out/Sail-macOS.dmg out/Sail-Windows-setup.exe -R "$REPO" --clobber
