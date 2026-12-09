@@ -377,6 +377,27 @@ pub fn fetch_headers_uid(s: &mut ImapSession, folder: &str, range: &str) -> Resu
     Ok(fetches.iter().filter_map(|f| header_from_fetch(f, folder)).collect())
 }
 
+/// Impronta di una cartella senza selezionarla: messaggi, UIDNEXT, UIDVALIDITY e,
+/// se il server supporta CONDSTORE, HIGHESTMODSEQ (cambia a ogni flag modificato).
+pub fn folder_stamp(s: &mut ImapSession, folder: &str, condstore: bool) -> Result<String, String> {
+    let items = if condstore { "(MESSAGES UIDNEXT UIDVALIDITY HIGHESTMODSEQ)" } else { "(MESSAGES UIDNEXT UIDVALIDITY)" };
+    let quoted = format!("\"{}\"", folder.replace('\\', "\\\\").replace('"', "\\\""));
+    let raw = s.run_command_and_read_response(format!("STATUS {quoted} {items}")).map_err(err)?;
+    let text = String::from_utf8_lossy(&raw);
+    // "* STATUS nome (MESSAGES 12 UIDNEXT 345 ...)": basta la parte tra le ultime parentesi.
+    let line = text.lines().find(|l| l.starts_with("* STATUS")).ok_or("Risposta STATUS mancante")?;
+    let inner = line.rsplit_once('(').and_then(|(_, r)| r.split_once(')')).map(|(i, _)| i).ok_or("Risposta STATUS non valida")?;
+    Ok(inner.trim().to_string())
+}
+
+/// Corpi di più messaggi con un solo comando (per l'indicizzazione in background).
+pub fn fetch_raw_many(s: &mut ImapSession, folder: &str, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    s.examine(folder).map_err(err)?;
+    let set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+    let fetches = s.uid_fetch(set, "(UID BODY.PEEK[])").map_err(err)?;
+    Ok(fetches.iter().filter_map(|f| Some((f.uid?, f.body()?.to_vec()))).collect())
+}
+
 /// Flag di tutti i messaggi da `from_uid` in poi: (uid, letto, contrassegnato).
 pub fn fetch_flags(s: &mut ImapSession, from_uid: u32) -> Result<Vec<(u32, bool, bool)>, String> {
     let fetches = s.uid_fetch(format!("{from_uid}:*"), "(UID FLAGS)").map_err(err)?;

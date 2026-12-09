@@ -51,6 +51,10 @@ pub struct AppState {
     pub print_html: Mutex<String>,
     /// Credenziali lette dal Portachiavi (una volta sola), vedi `vault`.
     secrets: Mutex<Option<HashMap<String, String>>>,
+    /// Stato di ogni cartella all'ultima sync (STATUS): se non cambia, la cartella si salta.
+    pub folder_stamps: Mutex<HashMap<(String, String), (String, Instant)>>,
+    /// Una sync è stata richiesta mentre ne girava un'altra: l'indicizzazione si ferma.
+    pub sync_pending: std::sync::atomic::AtomicBool,
 }
 
 pub type Shared = Arc<AppState>;
@@ -85,6 +89,8 @@ impl AppState {
             notified: Mutex::new(HashMap::new()),
             print_html: Mutex::new(String::new()),
             secrets: Mutex::new(None),
+            folder_stamps: Mutex::new(HashMap::new()),
+            sync_pending: std::sync::atomic::AtomicBool::new(false),
             dir,
         };
         st.save_accounts()?;
@@ -358,6 +364,7 @@ impl AppState {
     }
 
     pub fn request_sync(&self) {
+        self.sync_pending.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(tx) = self.sync_tx.lock().unwrap().as_ref() {
             let _ = tx.send(());
         }

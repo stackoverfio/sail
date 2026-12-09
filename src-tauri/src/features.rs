@@ -87,6 +87,7 @@ fn opts(st: &AppState, role: &Option<String>, folder: &Option<String>, view: &Op
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn list_threads(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Shared>,
     account: Option<String>,
     folder: Option<String>,
@@ -104,13 +105,16 @@ pub fn list_threads(
     // Cartella mai sincronizzata (non di sistema): la si aggiunge alla sync.
     if view.is_none() {
         let mut opened = st.opened.lock().unwrap();
-        let mut added = false;
-        for s in src {
-            added |= opened.insert(s);
-        }
+        let added: Vec<(String, String)> = src.into_iter().filter(|s| opened.insert(s.clone())).collect();
         drop(opened);
-        if added && list.is_empty() {
-            st.request_sync();
+        // Mai scaricata: la si sincronizza subito, in background, senza aspettare il giro completo.
+        if !added.is_empty() && list.is_empty() {
+            let st = state.inner().clone();
+            std::thread::spawn(move || {
+                for (account, folder) in added {
+                    crate::sync::sync_one(&app, &st, &account, &folder);
+                }
+            });
         }
     }
     Ok(list)

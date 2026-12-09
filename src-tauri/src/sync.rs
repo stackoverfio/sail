@@ -1,8 +1,9 @@
 //! Sincronizzazione in background: scarica le novità da ogni account nella cache
 //! locale, allinea letti/contrassegnati/eliminati e manda le notifiche.
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -12,6 +13,10 @@ use crate::state::{AppState, Shared, Slot};
 
 /// Corpi scaricati in background a ogni giro, per la ricerca nel testo.
 const INDEX_PER_RUN: usize = 60;
+/// Corpi chiesti al server con un solo comando.
+const INDEX_BATCH: usize = 15;
+/// Server senza CONDSTORE: i flag (letto, contrassegnato) si ricontrollano comunque ogni tanto.
+const FLAGS_MAX_AGE: Duration = Duration::from_secs(120);
 
 const ALWAYS_SYNC: [&str; 4] = ["inbox", "sent", "drafts", "flagged"];
 const NEVER_BY_DEFAULT: [&str; 3] = ["all", "trash", "junk"];
@@ -32,25 +37,42 @@ pub fn start(app: AppHandle, st: Shared) {
 }
 
 fn run_once(app: &AppHandle, st: &AppState) {
+    st.sync_pending.store(false, Ordering::Relaxed);
     *st.syncing.lock().unwrap() = true;
     let _ = app.emit("sync-state", true);
     // Prima gli invii programmati arrivati all'ora giusta.
     crate::features::send_due(st);
     let accounts: Vec<String> = st.accounts.lock().unwrap().iter().map(|a| a.email.clone()).collect();
-    let mut new_mail: Vec<(String, Header)> = Vec::new();
-    for email in accounts {
-        match sync_account(st, &email) {
-            Ok(found) => {
-                st.sync_errors.lock().unwrap().remove(&email);
-                new_mail.extend(found.into_iter().map(|h| (email.clone(), h)));
-            }
-            Err(e) => {
-                crate::slog!("SYNC {email} ERRORE: {e}");
-                st.sync_errors.lock().unwrap().insert(email.clone(), e);
+    // Gli account si sincronizzano in parallelo: ognuno ha la sua connessione.
+    let new_mail: Vec<(String, Header)> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = accounts
+            .iter()
+            .map(|email| {
+                scope.spawn(move || {
+                    let t = Instant::now();
+                    let res = sync_account(st, email);
+                    let _ = app.emit("mail-updated", email);
+                    (email, res, t.elapsed())
+                })
+            })
+            .collect();
+        let mut out = Vec::new();
+        for job in jobs {
+            let Ok((email, res, took)) = job.join() else { continue };
+            match res {
+                Ok((found, synced, skipped)) => {
+                    crate::slog!("SYNC {email}: {synced} cartelle aggiornate, {skipped} invariate, {} nuovi, {} ms", found.len(), took.as_millis());
+                    st.sync_errors.lock().unwrap().remove(email);
+                    out.extend(found.into_iter().map(|h| (email.clone(), h)));
+                }
+                Err(e) => {
+                    crate::slog!("SYNC {email} ERRORE: {e}");
+                    st.sync_errors.lock().unwrap().insert(email.clone(), e);
+                }
             }
         }
-        let _ = app.emit("mail-updated", &email);
-    }
+        out
+    });
     *st.last_sync.lock().unwrap() = now();
     *st.syncing.lock().unwrap() = false;
     let _ = app.emit("sync-state", false);
@@ -90,19 +112,39 @@ fn check_followups(app: &AppHandle, st: &AppState) {
 }
 
 /// Scarica in background alcuni corpi di Posta in arrivo e Inviati, per cercare nel testo.
+/// Usa la connessione della sync, a gruppi, e si interrompe se serve una nuova sync.
 fn index_bodies(st: &AppState) {
+    let t = Instant::now();
+    let mut done = 0;
     let accounts: Vec<String> = st.accounts.lock().unwrap().iter().map(|a| a.email.clone()).collect();
-    for a in accounts {
+    'outer: for a in accounts {
         for role in ["inbox", "sent"] {
             let Some(folder) = st.db.lock().unwrap().folder_for_role(&a, role) else { continue };
             let uids = st.db.lock().unwrap().missing_texts(&a, &folder, INDEX_PER_RUN).unwrap_or_default();
-            for uid in uids {
-                if crate::load_raw(st, &a, &folder, uid).is_err() {
-                    // Messaggio sparito o non scaricabile: si segna come indicizzato vuoto.
-                    let _ = st.db.lock().unwrap().store_text(&a, &folder, uid, "");
+            for chunk in uids.chunks(INDEX_BATCH) {
+                if st.sync_pending.load(Ordering::Relaxed) {
+                    break 'outer;
                 }
+                let Ok(got) = st.with_session(&a, Slot::Sync, |s| mail::fetch_raw_many(s, &folder, chunk)) else { continue 'outer };
+                let db = st.db.lock().unwrap();
+                for &uid in chunk {
+                    match got.iter().find(|(u, _)| *u == uid) {
+                        Some((_, raw)) => {
+                            let _ = db.store_body(&a, &folder, uid, raw);
+                            let _ = db.store_text(&a, &folder, uid, &mail::plain_text(raw));
+                        }
+                        // Messaggio sparito dal server: si segna come indicizzato vuoto.
+                        None => {
+                            let _ = db.store_text(&a, &folder, uid, "");
+                        }
+                    }
+                }
+                done += chunk.len();
             }
         }
+    }
+    if done > 0 {
+        crate::slog!("INDICE: {done} messaggi in {} ms", t.elapsed().as_millis());
     }
 }
 
@@ -110,10 +152,15 @@ fn now() -> i64 {
     crate::db::now()
 }
 
-/// Sincronizza un account. Restituisce i messaggi nuovi e non letti arrivati in Posta in arrivo.
-pub fn sync_account(st: &AppState, email: &str) -> Result<Vec<Header>, String> {
-    let folders = st.with_session(email, Slot::Sync, |s| mail::list_folders(s, email))?;
+/// Sincronizza un account. Restituisce i messaggi nuovi e non letti arrivati in Posta in arrivo,
+/// e quante cartelle sono state aggiornate e quante saltate perché invariate.
+pub fn sync_account(st: &AppState, email: &str) -> Result<(Vec<Header>, usize, usize), String> {
+    let (folders, condstore) = st.with_session(email, Slot::Sync, |s| {
+        let caps = s.capabilities().map(|c| c.has_str("CONDSTORE")).unwrap_or(false);
+        Ok((mail::list_folders(s, email)?, caps))
+    })?;
     st.db.lock().unwrap().replace_folders(email, &folders)?;
+    let (mut synced, mut skipped) = (0, 0);
 
     let (initial, all) = {
         let s = st.settings.lock().unwrap();
@@ -128,12 +175,36 @@ pub fn sync_account(st: &AppState, email: &str) -> Result<Vec<Header>, String> {
         if !wanted {
             continue;
         }
+        // Cartella invariata dall'ultima volta (stesso STATUS): niente da scaricare.
+        let key = (email.to_string(), f.name.clone());
+        let stamp = st.with_session(email, Slot::Sync, |s| mail::folder_stamp(s, &f.name, condstore)).ok();
+        if let (Some(stamp), Some((old, at))) = (&stamp, st.folder_stamps.lock().unwrap().get(&key)) {
+            if stamp == old && (condstore || at.elapsed() < FLAGS_MAX_AGE) {
+                skipped += 1;
+                continue;
+            }
+        }
         let (new, first) = st.with_session(email, Slot::Sync, |s| sync_folder(s, st, email, &f.name, initial))?;
+        synced += 1;
+        if let Some(stamp) = stamp {
+            st.folder_stamps.lock().unwrap().insert(key, (stamp, Instant::now()));
+        }
         if f.role == "inbox" && !first {
             fresh.extend(screen_inbox(st, email, &f.name, new));
         }
     }
-    Ok(fresh)
+    Ok((fresh, synced, skipped))
+}
+
+/// Sincronizza subito una sola cartella (aperta per la prima volta), senza aspettare il giro completo.
+pub fn sync_one(app: &AppHandle, st: &AppState, email: &str, folder: &str) {
+    let initial = st.settings.lock().unwrap().initial_sync_count.max(20);
+    let t = Instant::now();
+    match st.with_session(email, Slot::Sync, |s| sync_folder(s, st, email, folder, initial)) {
+        Ok((new, _)) => crate::slog!("SYNC {email}/{folder}: {} messaggi in {} ms", new.len(), t.elapsed().as_millis()),
+        Err(e) => crate::slog!("SYNC {email}/{folder} ERRORE: {e}"),
+    }
+    let _ = app.emit("mail-updated", email);
 }
 
 /// Nuovi messaggi in Posta in arrivo: mittenti bloccati nel Cestino, conversazioni
