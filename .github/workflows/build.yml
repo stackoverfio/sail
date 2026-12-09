@@ -1,0 +1,43 @@
+# Compila Sail per Windows (installer .exe NSIS) e macOS (.dmg) su runner GitHub.
+# Avvio manuale: scheda Actions → "Build" → Run workflow. I file escono come artifact del run.
+# Nessun client OAuth di Google incorporato: ognuno configura il proprio dal wizard dell'app.
+# Le versioni pubblicate (con aggiornamenti automatici) escono da release.yml.
+name: Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+            args: ""
+          - os: macos-latest
+            bundles: dmg
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Build
+        working-directory: src-tauri
+        run: npx --yes @tauri-apps/cli@2 build --features custom-protocol --bundles ${{ matrix.bundles }} ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sail-${{ matrix.os }}
+          path: |
+            src-tauri/target/**/bundle/nsis/*.exe
+            src-tauri/target/**/bundle/dmg/*.dmg
+          if-no-files-found: error

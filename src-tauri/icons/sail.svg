@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Icona di Sail: vela bianca su azzurro, nella griglia delle icone macOS (824 px su 1024) -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#6EBFFE"/>
+  <path transform="translate(100 100) scale(0.6571)" fill="#FFFFFF"
+        d="M750 263C730 500 620 750 322 955C540 840 800 790 880 878C950 680 900 480 750 263Z"/>
+</svg>

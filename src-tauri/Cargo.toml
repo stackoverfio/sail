@@ -1,0 +1,48 @@
+[package]
+name = "sail"
+version = "0.1.0"
+edition = "2021"
+description = "Sail: client di posta desktop in Rust + Tauri 2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+imap = "2.4"
+native-tls = "0.2"
+mail-parser = "0.11"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls", "hostname"] }
+ammonia = "4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+mime_guess = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+
+# Credenziali nell'archivio sicuro del sistema: Portachiavi su macOS, Gestione credenziali su Windows.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[features]
+# Attivata nelle build di rilascio: l'interfaccia viene servita dagli asset incorporati.
+custom-protocol = ["tauri/custom-protocol"]
+
+# Anche nelle build di sviluppo le dipendenze (parser mail, sanitizzazione HTML, SQLite)
+# sono ottimizzate: altrimenti aprire una mail è molto più lento che nella versione finale.
+[profile.dev.package."*"]
+opt-level = 2

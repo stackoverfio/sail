@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <title>Stampa</title>
+  <style>
+    body { font: 13px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: #111; margin: 24px; }
+    .head { border-bottom: 1px solid #ccc; padding-bottom: 10px; margin-bottom: 14px; }
+    .head h1 { font-size: 18px; margin: 0 0 6px; }
+    .head div { color: #555; margin: 2px 0; }
+    .msg + .msg { border-top: 1px dashed #bbb; margin-top: 18px; padding-top: 14px; }
+    img { max-width: 100%; }
+  </style>
+</head>
+<body>
+  <div id="content"></div>
+  <script>
+    // Finestra di stampa: riceve l'HTML dalla finestra principale e apre il dialogo di stampa.
+    const { invoke } = window.__TAURI__.core;
+    (async () => {
+      document.getElementById("content").innerHTML = await invoke("print_payload");
+      await Promise.all([...document.images].map((i) => (i.complete ? 0 : new Promise((r) => { i.onload = i.onerror = r; }))));
+      setTimeout(() => invoke("print_now"), 200);
+    })();
+  </script>
+</body>
+</html>

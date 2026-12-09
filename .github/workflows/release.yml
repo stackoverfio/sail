@@ -1,0 +1,51 @@
+# Pubblica una Release di Sail quando arriva un tag vX.Y.Z (vedi scripts/release.sh).
+# Allega installer per Windows e macOS, i pacchetti firmati per l'aggiornamento automatico
+# e latest.json, che l'app legge da releases/latest/download/latest.json.
+# Secret richiesti: TAURI_SIGNING_PRIVATE_KEY (chiave privata dell'updater, ~/.tauri/sail-updater.key)
+# e TAURI_SIGNING_PRIVATE_KEY_PASSWORD (vuoto se la chiave non ha password).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: "--bundles nsis"
+          - os: macos-latest
+            args: "--bundles app,dmg --target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src-tauri
+          tauriScript: npx --yes @tauri-apps/cli@2
+          tagName: ${{ github.ref_name }}
+          releaseName: "Sail ${{ github.ref_name }}"
+          releaseBody: "Scarica il .dmg per macOS o il setup .exe per Windows. Chi ha già Sail riceve l'aggiornamento dall'app."
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          args: '${{ matrix.args }} --features custom-protocol --config {"bundle":{"createUpdaterArtifacts":true}}'
