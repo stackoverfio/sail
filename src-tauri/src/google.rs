@@ -71,7 +71,16 @@ fn post_token(params: &[(&str, &str)]) -> Result<TokenResponse, String> {
     let status = resp.status();
     let body = resp.text().map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("Google ha rifiutato la richiesta di token ({status}): {body}"));
+        // Google risponde con {"error": "...", "error_description": "..."}: si tiene su una riga.
+        let why = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| {
+                let code = v.get("error")?.as_str()?.to_string();
+                let desc = v.get("error_description").and_then(|d| d.as_str()).unwrap_or_default();
+                Some(if desc.is_empty() { code } else { format!("{code}: {desc}") })
+            })
+            .unwrap_or_else(|| crate::syncerr::one_line(&body));
+        return Err(format!("Google ha rifiutato la richiesta di token ({status}): {why}"));
     }
     serde_json::from_str(&body).map_err(|e| format!("Risposta di Google non valida: {e}"))
 }
@@ -139,7 +148,14 @@ pub fn refresh(client_id: &str, client_secret: &str, refresh_token: &str) -> Res
         ("grant_type", "refresh_token"),
     ])
     .map(tokens_from)
-    .map_err(|e| format!("Sessione Google scaduta, ricollega l'account. Dettagli: {e}"))
+    .map_err(|e| {
+        // Solo un rifiuto del refresh token vuol dire sessione scaduta: un errore di rete no.
+        if e.contains("invalid_grant") {
+            format!("Sessione Google scaduta, ricollega l'account. Dettagli: {e}")
+        } else {
+            e
+        }
+    })
 }
 
 /// Aspetta la richiesta GET con `?code=...&state=...` che Google manda al redirect.

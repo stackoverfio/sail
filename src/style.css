@@ -98,6 +98,28 @@ button.google .g { font-weight: 800; color: #4285f4; font-size: 16px; }
 .settings-btn svg { width: 17px; height: 17px; }
 .settings-btn:hover { background: var(--bg-hover); }
 #sync-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-status { display: flex; align-items: center; gap: 6px; min-width: 0; border: none; background: none; padding: 4px 6px; border-radius: 6px; cursor: pointer; color: inherit; }
+.sync-status:hover { background: var(--side-hover, var(--bg-hover)); }
+.sync-status.has-err #sync-text { color: var(--danger); font-weight: 500; }
+.sync-panel { position: fixed; z-index: 55; width: 360px; max-height: 70vh; overflow-y: auto; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-pop, 0 10px 30px rgba(0,0,0,.2)); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.sync-panel.hidden { display: none; }
+.sync-panel .muted { color: var(--muted); }
+.sp-head { display: flex; gap: 8px; align-items: baseline; padding: 0 2px; }
+.sp-head > .muted { margin-right: auto; }
+.sp-acct { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+.sp-acct.err { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, var(--bg)); }
+.sp-row { display: flex; align-items: center; gap: 6px; }
+.sp-row .muted { margin-left: auto; white-space: nowrap; }
+.sp-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.sp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-kind { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--danger); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.sp-title { font-weight: 600; margin-top: 2px; }
+.sp-hint { margin: 4px 0 2px; line-height: 1.4; }
+.sp-detail summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.sp-detail code { display: block; margin-top: 4px; font-size: 11px; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+.sp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.sp-actions button { padding: 4px 10px; font-size: 12px; }
+.sp-foot { display: flex; justify-content: space-between; padding: 0 2px; }
 .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
 .sync-dot.busy { background: var(--accent); animation: pulse 1s infinite; }
 .sync-dot.err { background: var(--danger); }

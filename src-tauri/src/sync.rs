@@ -10,6 +10,7 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::mail::{self, Header, ImapSession};
 use crate::state::{AppState, Shared, Slot};
+use crate::syncerr::{self, Failure};
 
 /// Corpi scaricati in background a ogni giro, per la ricerca nel testo.
 const INDEX_PER_RUN: usize = 60;
@@ -59,17 +60,22 @@ fn run_once(app: &AppHandle, st: &AppState) {
         let mut out = Vec::new();
         for job in jobs {
             let Ok((email, res, took)) = job.join() else { continue };
-            match res {
-                Ok((found, synced, skipped)) => {
-                    crate::slog!("SYNC {email}: {synced} cartelle aggiornate, {skipped} invariate, {} nuovi, {} ms", found.len(), took.as_millis());
-                    st.sync_errors.lock().unwrap().remove(email);
-                    out.extend(found.into_iter().map(|h| (email.clone(), h)));
-                }
-                Err(e) => {
-                    crate::slog!("SYNC {email} ERRORE: {e}");
-                    st.sync_errors.lock().unwrap().insert(email.clone(), e);
-                }
+            let ms = took.as_millis() as u64;
+            let Done { fresh, synced, skipped, failed } = match res {
+                Ok(done) => done,
+                Err(f) => Done { fresh: vec![], synced: 0, skipped: 0, failed: Some(f) },
+            };
+            if failed.is_none() || synced > 0 {
+                crate::slog!("SYNC {email}: {synced} cartelle aggiornate, {skipped} invariate, {} nuovi, {ms} ms", fresh.len());
             }
+            match failed {
+                None => {
+                    st.sync_errors.lock().unwrap().remove(email);
+                    st.sync_ok.lock().unwrap().insert(email.clone(), (now(), ms));
+                }
+                Some(f) => record_error(st, email, f, ms),
+            }
+            out.extend(fresh.into_iter().map(|h| (email.clone(), h)));
         }
         out
     });
@@ -152,15 +158,53 @@ fn now() -> i64 {
     crate::db::now()
 }
 
-/// Sincronizza un account. Restituisce i messaggi nuovi e non letti arrivati in Posta in arrivo,
-/// e quante cartelle sono state aggiornate e quante saltate perché invariate.
-pub fn sync_account(st: &AppState, email: &str) -> Result<(Vec<Header>, usize, usize), String> {
-    let (folders, condstore) = st.with_session(email, Slot::Sync, |s| {
-        let caps = s.capabilities().map(|c| c.has_str("CONDSTORE")).unwrap_or(false);
-        Ok((mail::list_folders(s, email)?, caps))
-    })?;
-    st.db.lock().unwrap().replace_folders(email, &folders)?;
+/// Registra l'errore di un account già classificato, nel log e per l'interfaccia.
+fn record_error(st: &AppState, email: &str, f: Failure, took_ms: u64) {
+    let host = st.account(email).map(|a| a.imap_host).unwrap_or_default();
+    let mut errors = st.sync_errors.lock().unwrap();
+    let e = syncerr::build(email, &host, f, took_ms, now(), errors.get(email));
+    let place = e.folder.as_ref().map(|f| format!(" cartella \"{f}\"")).unwrap_or_default();
+    crate::slog!(
+        "SYNC {email} ERRORE [{}] {}{place}: {} ({took_ms} ms, tentativo {} di fila)",
+        syncerr::short(e.kind),
+        e.stage,
+        e.detail,
+        e.count
+    );
+    errors.insert(email.to_string(), e);
+}
+
+/// Esito della sincronizzazione di un account.
+pub struct Done {
+    /// Messaggi nuovi e non letti arrivati in Posta in arrivo.
+    pub fresh: Vec<Header>,
+    /// Cartelle aggiornate e cartelle saltate perché invariate.
+    pub synced: usize,
+    pub skipped: usize,
+    /// Una cartella non è andata (le altre sì).
+    pub failed: Option<Failure>,
+}
+
+/// Sincronizza un account. Se una cartella non c'è più si prosegue con le altre;
+/// un errore di accesso o di connessione invece interrompe l'account.
+pub fn sync_account(st: &AppState, email: &str) -> Result<Done, Failure> {
+    let (folders, condstore) = st
+        .with_session(email, Slot::Sync, |s| {
+            let caps = s.capabilities().map(|c| c.has_str("CONDSTORE")).unwrap_or(false);
+            Ok((mail::list_folders(s, email)?, caps))
+        })
+        .map_err(|e| {
+            // L'errore arriva dalla connessione e dall'accesso, oppure dal comando LIST.
+            use syncerr::Kind::*;
+            let stage = match syncerr::classify(&e) {
+                Google | Auth | Credentials | Dns | Certificate | Network | Timeout => "connessione",
+                _ => "elenco cartelle",
+            };
+            Failure::new(stage, None, e)
+        })?;
+    st.db.lock().unwrap().replace_folders(email, &folders).map_err(|e| Failure::new("cache", None, e))?;
     let (mut synced, mut skipped) = (0, 0);
+    let mut failed = None;
 
     let (initial, all) = {
         let s = st.settings.lock().unwrap();
@@ -184,7 +228,17 @@ pub fn sync_account(st: &AppState, email: &str) -> Result<(Vec<Header>, usize, u
                 continue;
             }
         }
-        let (new, first) = st.with_session(email, Slot::Sync, |s| sync_folder(s, st, email, &f.name, initial))?;
+        let (new, first) = match st.with_session(email, Slot::Sync, |s| sync_folder(s, st, email, &f.name, initial)) {
+            Ok(r) => r,
+            Err(e) => {
+                let fail = Failure::new("cartella", Some(&f.name), e);
+                if syncerr::classify(&fail.msg) == syncerr::Kind::Folder {
+                    failed.get_or_insert(fail);
+                    continue;
+                }
+                return Err(fail);
+            }
+        };
         synced += 1;
         if let Some(stamp) = stamp {
             st.folder_stamps.lock().unwrap().insert(key, (stamp, Instant::now()));
@@ -193,7 +247,7 @@ pub fn sync_account(st: &AppState, email: &str) -> Result<(Vec<Header>, usize, u
             fresh.extend(screen_inbox(st, email, &f.name, new));
         }
     }
-    Ok((fresh, synced, skipped))
+    Ok(Done { fresh, synced, skipped, failed })
 }
 
 /// Sincronizza subito una sola cartella (aperta per la prima volta), senza aspettare il giro completo.
