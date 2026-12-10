@@ -71,6 +71,38 @@ Sail controlla all'avvio, e ogni 6 ore, le Release di questo repository (`latest
 - **Notifiche** con Archivia, Segna come letto e Rispondi
 - Scorciatoie: `c` scrivi, `j`/`k` su/giù, `e` fatto, `h` posticipa, `p` fissa, `m` silenzia, `#` elimina,
   `u` non letto, `r` rispondi, `⌘P` stampa, `⌘↵` invia
+- **Server MCP** per gli assistenti AI (Claude Desktop e altri): ricerca e lettura della posta, bozze su richiesta
+
+## Server MCP
+
+`sail --mcp` avvia un server [MCP](https://modelcontextprotocol.io) su stdin/stdout, senza finestra. Legge la
+stessa cache SQLite dell'app, quindi ricerche e letture non aprono connessioni IMAP (solo se il corpo di un
+messaggio non è ancora in cache lo scarica una volta, e per salvare una bozza).
+
+Si attiva in **Impostazioni → MCP**: interruttore, permessi (sola lettura oppure lettura e bozze), account
+visibili e token. La stessa pagina mostra la configurazione da incollare in Claude Desktop, per esempio su macOS:
+
+```json
+{
+  "mcpServers": {
+    "sail": {
+      "command": "/Applications/Sail.app/Contents/MacOS/sail",
+      "args": ["--mcp"],
+      "env": { "SAIL_MCP_TOKEN": "sail_..." }
+    }
+  }
+}
+```
+
+Strumenti: `list_accounts`, `list_folders`, `search_messages` (stessi operatori della ricerca di Sail, più
+filtri per data), `get_message`, `get_thread`, `unread_summary` e, se consentito, `create_draft`. Nessuno
+strumento invia posta: le bozze si rivedono e si inviano da Sail.
+
+Senza il token giusto in `SAIL_MCP_TOKEN` il server rifiuta ogni richiesta; impostazioni, account esclusi e token
+si rileggono a ogni richiesta, quindi "Rigenera" o l'interruttore valgono subito. Con il trasporto stdio il token
+serve a revocare l'accesso e a evitare letture da client configurati per errore, non a fermare un programma che
+gira già con il tuo utente (potrebbe leggere anche la configurazione del client). Ogni chiamata finisce in
+`sail.log`, senza il testo delle bozze.
 
 ## Limiti
 
@@ -84,6 +116,7 @@ Sail controlla all'avvio, e ogni 6 ore, le Release di questo repository (`latest
 - `src-tauri/src/google.rs`: accesso con Google (OAuth 2.0, PKCE, rinnovo token)
 - `src-tauri/src/main.rs`: comandi Tauri che l'interfaccia chiama
 - `src-tauri/src/features.rs`: ricerca, Gatekeeper, bozze, invio programmato, disiscrizione, stampa, notifiche
+- `src-tauri/src/mcp.rs`: server MCP (`sail --mcp`)
 - `src-tauri/src/idle.rs`: IMAP IDLE per la posta in arrivo in tempo reale
 - `src-tauri/src/db.rs`, `sync.rs`: cache SQLite e sincronizzazione
 - `src/`: interfaccia (HTML, CSS, JavaScript)

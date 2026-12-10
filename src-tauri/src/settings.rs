@@ -110,6 +110,15 @@ pub struct Settings {
     // Composer
     pub templates: Vec<Template>,
     pub draft_autosave: bool,
+
+    // Server MCP (`sail --mcp`), per gli assistenti AI come Claude Desktop
+    pub mcp_enabled: bool,
+    /// Consente anche la creazione di bozze (mai l'invio).
+    pub mcp_write: bool,
+    /// Account che il server MCP non vede.
+    pub mcp_excluded: Vec<String>,
+    /// Token che il client deve passare in SAIL_MCP_TOKEN. Si cambia solo con `mcp_token`.
+    pub mcp_token: String,
 }
 
 impl Default for Settings {
@@ -156,6 +165,10 @@ impl Default for Settings {
             swipe_right: "pin".into(),
             templates: vec![],
             draft_autosave: true,
+            mcp_enabled: false,
+            mcp_write: false,
+            mcp_excluded: vec![],
+            mcp_token: String::new(),
         }
     }
 }

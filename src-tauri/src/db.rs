@@ -135,6 +135,9 @@ fn e(x: rusqlite::Error) -> String {
 impl Db {
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(e)?;
+        // La cache può essere aperta da due processi (l'app e `sail --mcp`): chi trova
+        // il database occupato aspetta invece di fallire subito.
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(e)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;

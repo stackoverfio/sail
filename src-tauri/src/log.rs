@@ -23,9 +23,13 @@ pub fn path() -> Option<PathBuf> {
     PATH.get().cloned()
 }
 
-/// Data e ora UTC leggibili, senza dipendenze esterne.
+/// Data e ora UTC attuali, leggibili.
 fn now() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    utc(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
+}
+
+/// Timestamp Unix in data e ora UTC leggibili, senza dipendenze esterne.
+pub fn utc(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Algoritmo "civil from days" (Howard Hinnant).
     let z = days + 719468;

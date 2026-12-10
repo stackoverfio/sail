@@ -69,9 +69,11 @@ impl AppState {
             .unwrap_or_default();
         // Migrazione dalla versione con un solo account.
         let legacy = dir.join("account.json");
+        let mut migrated = false;
         if accounts.is_empty() {
             if let Some(a) = std::fs::read_to_string(&legacy).ok().and_then(|s| serde_json::from_str(&s).ok()) {
                 accounts.push(a);
+                migrated = true;
             }
         }
         let st = AppState {
@@ -93,8 +95,12 @@ impl AppState {
             sync_pending: std::sync::atomic::AtomicBool::new(false),
             dir,
         };
-        st.save_accounts()?;
-        let _ = std::fs::remove_file(legacy);
+        // Si riscrive accounts.json solo dopo una migrazione: così un secondo processo
+        // (`sail --mcp`) che lo legge mentre l'app lo salva non rischia di svuotarlo.
+        if migrated {
+            st.save_accounts()?;
+            let _ = std::fs::remove_file(legacy);
+        }
         Ok(st)
     }
 
@@ -141,6 +147,12 @@ impl AppState {
         self.save_accounts()?;
         self.remove_secret(email);
         self.tokens.lock().unwrap().remove(email);
+        self.close_sessions(email);
+        self.db.lock().unwrap().remove_account(email)
+    }
+
+    /// Chiude le connessioni IMAP aperte per un account.
+    pub fn close_sessions(&self, email: &str) {
         let mut sessions = self.sessions.lock().unwrap();
         for key in [format!("ui:{email}"), format!("sync:{email}"), format!("prefetch:{email}")] {
             if let Some(slot) = sessions.remove(&key) {
@@ -151,8 +163,6 @@ impl AppState {
                 }
             }
         }
-        drop(sessions);
-        self.db.lock().unwrap().remove_account(email)
     }
 
     // ------------------------------------------------------------ credenziali

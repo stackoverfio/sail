@@ -2477,6 +2477,7 @@ const SECTIONS = [
   ["composer", "✎", "Composer e firme"],
   ["shortcuts", "⌨", "Scorciatoie"],
   ["sync", "⟳", "Sincronizzazione"],
+  ["mcp", "⌘", "MCP"],
   ["about", "ℹ", "Informazioni"],
 ];
 let settingsSection = "general";
@@ -2933,6 +2934,86 @@ async function renderSettings() {
       wrap.style.marginTop = "14px";
       wrap.append(b1, b2);
       add(wrap);
+      break;
+    }
+
+    case "mcp": {
+      pane.insertAdjacentHTML(
+        "beforeend",
+        `<p class="muted small">Il server MCP permette a un assistente AI (per esempio Claude Desktop) di cercare e leggere la tua posta dalla cache di Sail e, se lo consenti, di preparare bozze. Non può inviare messaggi: le bozze le invii tu da Sail. Ogni richiesta viene scritta nel log.</p>`
+      );
+      const mode = document.createElement("select");
+      mode.innerHTML = `<option value="read">Sola lettura</option><option value="write">Lettura e bozze</option>`;
+      mode.value = S().mcp_write ? "write" : "read";
+      mode.onchange = () => {
+        S().mcp_write = mode.value === "write";
+        saveSettings();
+      };
+      add(
+        row("Abilita server MCP", "Senza questa opzione il server rifiuta ogni richiesta.", toggle("mcp_enabled")),
+        row("Permessi", "Con \"Lettura e bozze\" l'assistente può salvare bozze nella cartella Bozze.", mode)
+      );
+      if (state.accounts.length) {
+        add(h4("Account visibili"));
+        for (const a of state.accounts) {
+          const l = document.createElement("label");
+          l.className = "switch";
+          const hidden = (S().mcp_excluded || []).includes(a.email);
+          l.innerHTML = `<input type="checkbox" ${hidden ? "" : "checked"}><span></span>`;
+          l.querySelector("input").onchange = (e) => {
+            const ex = new Set(S().mcp_excluded || []);
+            e.target.checked ? ex.delete(a.email) : ex.add(a.email);
+            S().mcp_excluded = [...ex];
+            saveSettings();
+          };
+          add(row(esc(a.email), "", l));
+        }
+      }
+      const token = await invoke("mcp_token", { regenerate: false });
+      const exe = (await invoke("mcp_command")) || "/Applications/Sail.app/Contents/MacOS/sail";
+      S().mcp_token = token;
+      add(h4("Token di accesso"));
+      const tok = document.createElement("input");
+      tok.readOnly = true;
+      tok.value = token;
+      tok.style.cssText = "width:100%;font-family:ui-monospace,Menlo,monospace;font-size:12px";
+      tok.onfocus = () => tok.select();
+      const copy = (text, what) =>
+        navigator.clipboard.writeText(text).then(() => toast(`${what} copiato`), (e) => toast(String(e), { error: true }));
+      const bCopy = document.createElement("button");
+      bCopy.textContent = "Copia token";
+      bCopy.onclick = () => copy(tok.value, "Token");
+      const bNew = document.createElement("button");
+      bNew.className = "danger";
+      bNew.textContent = "Rigenera";
+      bNew.style.marginLeft = "8px";
+      bNew.onclick = async () => {
+        if (!confirm("Generare un nuovo token? Quello attuale smette subito di funzionare e va aggiornato nel client.")) return;
+        S().mcp_token = await invoke("mcp_token", { regenerate: true });
+        toast("Nuovo token generato");
+        renderSettings();
+      };
+      const tw = document.createElement("div");
+      tw.style.marginTop = "8px";
+      tw.append(bCopy, bNew);
+      add(tok, tw);
+      pane.insertAdjacentHTML(
+        "beforeend",
+        `<p class="muted small">Il client passa il token nella variabile d'ambiente <code>SAIL_MCP_TOKEN</code>: senza il token giusto il server rifiuta. Serve soprattutto a revocare l'accesso (Rigenera) e a evitare che un altro programma configurato per errore legga la posta. Non protegge da un programma che gira già con il tuo utente, perché potrebbe leggere anche la configurazione del client: quella protezione la danno l'interruttore qui sopra e gli account esclusi.</p>`
+      );
+      add(h4("Configurazione per Claude Desktop"));
+      const conf = JSON.stringify({ mcpServers: { sail: { command: exe, args: ["--mcp"], env: { SAIL_MCP_TOKEN: token } } } }, null, 2);
+      const pre = document.createElement("pre");
+      pre.textContent = conf;
+      pre.style.cssText = "font-size:11px;padding:10px;border-radius:6px;background:rgba(127,127,127,.12);overflow:auto;user-select:text";
+      const bConf = document.createElement("button");
+      bConf.textContent = "Copia configurazione";
+      bConf.onclick = () => copy(conf, "Configurazione");
+      add(pre, bConf);
+      pane.insertAdjacentHTML(
+        "beforeend",
+        `<p class="muted small">In Claude Desktop: Impostazioni → Sviluppatore → Modifica configurazione, incolla la voce <code>sail</code> dentro <code>mcpServers</code> e riavvia Claude.</p>`
+      );
       break;
     }
 

@@ -10,6 +10,7 @@ mod google;
 mod idle;
 mod log;
 mod mail;
+mod mcp;
 mod settings;
 mod state;
 mod sync;
@@ -271,6 +272,29 @@ fn load_raw_with(st: &AppState, account: &str, folder: &str, uid: u32, slot: Slo
     Ok(raw)
 }
 
+/// Messaggi di una conversazione, dal più vecchio. `thread_id` può essere "uid:<n>"
+/// (un solo messaggio di `folder`). Lo stesso messaggio può stare in più cartelle
+/// (es. Gmail "Tutti i messaggi"): si tiene la copia in `folder`, poi quelle non "all".
+pub fn thread_messages(db: &db::Db, account: &str, folder: &str, thread_id: &str) -> Result<Vec<db::ThreadMember>, String> {
+    let members = if let Some(uid) = thread_id.strip_prefix("uid:") {
+        let uid: u32 = uid.parse().map_err(|_| "UID non valido")?;
+        db.member(account, folder, uid)?.into_iter().collect::<Vec<_>>()
+    } else {
+        db.thread_members(account, thread_id)?
+    };
+    let mut chosen: Vec<db::ThreadMember> = Vec::new();
+    for m in members {
+        let rank = |x: &db::ThreadMember| if x.folder == folder { 0 } else if x.role == "all" { 2 } else { 1 };
+        match chosen.iter_mut().find(|c| !m.message_id.is_empty() && c.message_id == m.message_id) {
+            Some(c) if rank(&m) < rank(c) => *c = m,
+            Some(_) => {}
+            None => chosen.push(m),
+        }
+    }
+    chosen.sort_by_key(|m| m.date);
+    Ok(chosen)
+}
+
 #[tauri::command]
 async fn get_thread(
     state: tauri::State<'_, Shared>,
@@ -284,27 +308,7 @@ async fn get_thread(
     let open = open.unwrap_or(true);
     let state_arc: Shared = state.inner().clone();
     blocking(&state, move |st| {
-        let members = {
-            let db = st.db.lock().unwrap();
-            if let Some(uid) = thread_id.strip_prefix("uid:") {
-                let uid: u32 = uid.parse().map_err(|_| "UID non valido")?;
-                db.member(&account, &folder, uid)?.into_iter().collect::<Vec<_>>()
-            } else {
-                db.thread_members(&account, &thread_id)?
-            }
-        };
-        // Lo stesso messaggio può stare in più cartelle (es. Gmail "Tutti i messaggi"):
-        // si tiene la copia nella cartella aperta, poi quelle non "all".
-        let mut chosen: Vec<db::ThreadMember> = Vec::new();
-        for m in members {
-            let rank = |x: &db::ThreadMember| if x.folder == folder { 0 } else if x.role == "all" { 2 } else { 1 };
-            match chosen.iter_mut().find(|c| !m.message_id.is_empty() && c.message_id == m.message_id) {
-                Some(c) if rank(&m) < rank(c) => *c = m,
-                Some(_) => {}
-                None => chosen.push(m),
-            }
-        }
-        chosen.sort_by_key(|m| m.date);
+        let chosen = thread_messages(&st.db.lock().unwrap(), &account, &folder, &thread_id)?;
 
         let mut out = Vec::new();
         for m in &chosen {
@@ -546,11 +550,36 @@ async fn save_attachment(
 // ---------------------------------------------------------------- impostazioni e sync
 
 #[tauri::command]
-fn save_settings(state: tauri::State<'_, Shared>, settings: Settings) -> Result<(), String> {
-    *state.settings.lock().unwrap() = settings;
+fn save_settings(state: tauri::State<'_, Shared>, mut settings: Settings) -> Result<(), String> {
+    let mut current = state.settings.lock().unwrap();
+    // Il token MCP cambia solo con `mcp_token`: una copia vecchia dell'interfaccia non lo sovrascrive.
+    settings.mcp_token = current.mcp_token.clone();
+    *current = settings;
+    drop(current);
     state.save_settings()?;
     state.request_sync();
     Ok(())
+}
+
+/// Token del server MCP: lo crea se manca, oppure ne genera uno nuovo con `regenerate`
+/// (il vecchio smette subito di funzionare).
+#[tauri::command]
+fn mcp_token(state: tauri::State<'_, Shared>, regenerate: bool) -> Result<String, String> {
+    let mut s = state.settings.lock().unwrap();
+    if regenerate || s.mcp_token.is_empty() {
+        s.mcp_token = mcp::new_token()?;
+        drop(s);
+        state.save_settings()?;
+        crate::slog!("MCP token {}", if regenerate { "rigenerato" } else { "creato" });
+        return Ok(state.settings.lock().unwrap().mcp_token.clone());
+    }
+    Ok(s.mcp_token.clone())
+}
+
+/// Percorso dell'eseguibile, per la configurazione del client MCP.
+#[tauri::command]
+fn mcp_command() -> Option<String> {
+    std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -637,6 +666,10 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
 }
 
 fn main() {
+    // `sail --mcp`: server MCP su stdin/stdout, senza finestra (vedi mcp.rs).
+    if std::env::args().skip(1).any(|a| a == "--mcp") {
+        std::process::exit(mcp::run());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -697,6 +730,8 @@ fn main() {
             open_attachment,
             save_attachment,
             save_settings,
+            mcp_token,
+            mcp_command,
             sync_now,
             sync_status,
             clear_cache
