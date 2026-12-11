@@ -14,6 +14,7 @@ mod mcp;
 mod settings;
 mod state;
 mod sync;
+mod syncerr;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +77,7 @@ async fn setup_account(
         config.title = st.account(&config.email).ok().and_then(|a| a.title);
         let config = st.upsert_account(config)?;
         st.put_session(&config.email, Slot::Ui, session);
+        st.sync_errors.lock().unwrap().remove(&config.email);
         st.request_sync();
         Ok(config)
     })
@@ -90,7 +92,13 @@ async fn google_sign_in(
     state: tauri::State<'_, Shared>,
     client_id: Option<String>,
     client_secret: Option<String>,
+    reconnect: Option<String>,
 ) -> Result<AccountConfig, String> {
+    // Ricollegamento di un account esistente: si usa il client OAuth con cui era stato collegato.
+    let (client_id, client_secret) = match reconnect.as_deref().and_then(|e| state.account(e).ok()) {
+        Some(a) if client_id.is_none() => (a.oauth_client_id, a.oauth_client_secret),
+        _ => (client_id, client_secret),
+    };
     let pick = |given: Option<String>, builtin: &str| {
         given.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| builtin.to_string())
     };
@@ -103,6 +111,11 @@ async fn google_sign_in(
         let signin = google::sign_in(&client_id, &client_secret, |url| {
             app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
         })?;
+        if let Some(want) = &reconnect {
+            if !signin.email.eq_ignore_ascii_case(want) {
+                return Err(format!("Hai scelto {} su Google, ma l'account da ricollegare è {want}: riprova scegliendo quello giusto", signin.email));
+            }
+        }
         let config = AccountConfig {
             email: signin.email.clone(),
             name: signin.name.clone(),
@@ -125,6 +138,7 @@ async fn google_sign_in(
         config.title = st.account(&config.email).ok().and_then(|a| a.title);
         let config = st.upsert_account(config)?;
         st.put_session(&config.email, Slot::Ui, session);
+        st.sync_errors.lock().unwrap().remove(&config.email);
         st.request_sync();
         Ok(config)
     })
@@ -591,7 +605,9 @@ fn sync_now(state: tauri::State<'_, Shared>) {
 struct SyncStatus {
     syncing: bool,
     last_sync: i64,
-    errors: HashMap<String, String>,
+    errors: HashMap<String, syncerr::SyncError>,
+    /// Ultima sincronizzazione riuscita di ogni account: (quando, durata in ms).
+    accounts: HashMap<String, (i64, u64)>,
     cached_messages: u64,
     cached_bodies: u64,
     cache_bytes: u64,
@@ -609,6 +625,7 @@ fn sync_status(state: tauri::State<'_, Shared>) -> SyncStatus {
         syncing: *state.syncing.lock().unwrap(),
         last_sync: *state.last_sync.lock().unwrap(),
         errors: state.sync_errors.lock().unwrap().clone(),
+        accounts: state.sync_ok.lock().unwrap().clone(),
         cached_messages: m,
         cached_bodies: b,
         cache_bytes: bytes,

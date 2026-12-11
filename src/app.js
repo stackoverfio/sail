@@ -376,21 +376,173 @@ listen("sync-state", (e) => {
 });
 window.addEventListener("focus", () => invoke("sync_now"));
 
+/** Etichette brevi dei tipi di errore, per la barra laterale. */
+const SYNC_KIND = {
+  google: "accesso Google",
+  auth: "accesso rifiutato",
+  credentials: "password mancante",
+  dns: "server non raggiungibile",
+  network: "connessione",
+  timeout: "timeout",
+  certificate: "certificato",
+  quota: "casella piena",
+  limit: "limite del server",
+  folder: "cartella",
+  server: "errore del server",
+  local: "cache locale",
+  unknown: "errore",
+};
+/** Ancora più brevi, per lo spazio accanto a Impostazioni. */
+const SYNC_KIND_SHORT = { google: "Google", auth: "Accesso", credentials: "Password", dns: "Offline", network: "Rete", timeout: "Timeout", certificate: "Certificato", quota: "Piena", limit: "Limite", folder: "Cartella", server: "Server", local: "Cache", unknown: "Errore" };
+let lastStatus = null;
+
 async function pollStatus() {
   const st = await invoke("sync_status");
+  lastStatus = st;
   const dot = $("sync-indicator");
-  const errors = Object.entries(st.errors);
+  const errors = Object.values(st.errors);
   dot.className = "sync-dot" + (st.syncing ? " busy" : errors.length ? " err" : "");
-  dot.title = errors.length ? errors.map(([a, e]) => `${a}: ${e}`).join("\n") : "Sincronizzato";
+  const box = $("sync-status");
+  box.classList.toggle("has-err", !!errors.length && !st.syncing);
+  box.title = errors.length ? errors.map((e) => `${acctLabel(e.account)}: ${e.title}`).join("\n") + "\nClicca per i dettagli" : st.last_sync ? "Ultimo aggiornamento " + fmtDate(st.last_sync, true) : "Stato sincronizzazione";
   $("sync-text").textContent = st.syncing
     ? "Sincronizzazione…"
-    : errors.length
-      ? "Errore"
-      : st.last_sync
-        ? fmtDate(st.last_sync)
-        : "";
-  $("sync-text").title = st.last_sync ? "Ultimo aggiornamento " + fmtDate(st.last_sync, true) : "";
+    : errors.length === 1
+      ? SYNC_KIND_SHORT[errors[0].kind] || "Errore"
+      : errors.length
+        ? `${errors.length} errori`
+        : st.last_sync
+          ? fmtDate(st.last_sync)
+          : "";
+  if (!$("sync-panel").classList.contains("hidden")) renderSyncPanel();
 }
+
+/** "18:53" oggi, altrimenti giorno e ora. */
+const fmtTime = (ts) => {
+  const d = new Date(ts * 1000);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+const fmtMs = (ms) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1).replace(".", ",")} s`);
+
+/** Pannello che si apre cliccando lo stato: per ogni account cosa è successo e cosa fare. */
+function renderSyncPanel() {
+  const st = lastStatus;
+  const p = $("sync-panel");
+  if (!st) return;
+  const openDetails = new Set([...p.querySelectorAll(".sp-detail[open]")].map((d) => d.dataset.acct));
+  p.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "sp-head";
+  head.innerHTML = `<b>Sincronizzazione</b><span class="muted small">${st.syncing ? "in corso…" : st.last_sync ? "ultimo giro " + fmtTime(st.last_sync) : ""}</span>`;
+  const now = document.createElement("button");
+  now.className = "link small";
+  now.textContent = "Sincronizza ora";
+  now.disabled = st.syncing;
+  now.onclick = (ev) => {
+    ev.stopPropagation();
+    invoke("sync_now");
+    toast("Sincronizzazione avviata");
+  };
+  head.appendChild(now);
+  p.appendChild(head);
+  for (const a of state.accounts) {
+    const e = st.errors[a.email];
+    const ok = st.accounts?.[a.email];
+    const card = document.createElement("div");
+    card.className = "sp-acct" + (e ? " err" : "");
+    const name = `<span class="sp-dot" style="background:${esc(acctColor(a.email))}"></span><span class="sp-name">${esc(acctLabel(a.email))}</span>`;
+    if (!e) {
+      card.innerHTML = `<div class="sp-row">${name}<span class="muted small">${ok ? `aggiornato alle ${fmtTime(ok[0])} · ${fmtMs(ok[1])}` : st.syncing ? "in corso…" : "in attesa"}</span></div>`;
+      p.appendChild(card);
+      continue;
+    }
+    const where = [e.stage === "cartella" ? null : e.stage, e.folder ? `cartella «${e.folder}»` : null].filter(Boolean).join(" · ");
+    const series = e.count > 1 ? `da ${e.count} tentativi, dalle ${fmtTime(e.since)}` : `alle ${fmtTime(e.at)}`;
+    card.innerHTML = `
+      <div class="sp-row">${name}<span class="sp-kind">${esc(SYNC_KIND[e.kind] || "errore")}</span></div>
+      <div class="sp-title">${esc(e.title)}</div>
+      <div class="muted small">${esc(where ? where + " · " : "")}${esc(series)} · tentativo durato ${fmtMs(e.took_ms)}</div>
+      <p class="sp-hint">${esc(e.hint)}</p>
+      <details class="sp-detail" data-acct="${esc(a.email)}"${openDetails.has(a.email) ? " open" : ""}><summary>Messaggio tecnico</summary><code>${esc(e.detail)}</code></details>
+      <div class="sp-actions"></div>`;
+    const acts = card.querySelector(".sp-actions");
+    const btn = (label, fn, cls = "") => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      if (cls) b.className = cls;
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        fn(b);
+      };
+      acts.appendChild(b);
+      return b;
+    };
+    if (e.action === "google") {
+      btn("Ricollega Google", async (b) => {
+        b.disabled = true;
+        b.textContent = "Completa l'accesso nel browser…";
+        try {
+          await invoke("google_sign_in", { clientId: null, clientSecret: null, reconnect: a.email });
+          toast("Account ricollegato: sincronizzazione in corso");
+          pollStatus();
+        } catch (err) {
+          toast(String(err), { error: true });
+          b.disabled = false;
+          b.textContent = "Ricollega Google";
+        }
+      }, "primary");
+    } else if (e.action === "password") {
+      btn("Aggiorna password", () => {
+        hideSyncPanel();
+        openSettings("accounts");
+      }, "primary");
+    }
+    btn("Riprova ora", () => {
+      invoke("sync_now");
+      toast("Sincronizzazione avviata");
+    });
+    btn("Copia dettagli", () => {
+      const text = `Sail ${state.version}\nAccount: ${a.email} (${a.auth === "google" ? "Google" : a.imap_host})\nTipo: ${e.kind} · ${e.title}\nFase: ${e.stage}${e.folder ? " · cartella " + e.folder : ""}\nDalle ${new Date(e.since * 1000).toISOString()}, ${e.count} tentativi, ultimo ${e.took_ms} ms\n${e.detail}`;
+      navigator.clipboard.writeText(text).then(
+        () => toast("Dettagli copiati"),
+        (err) => toast("Copia non riuscita: " + err, { error: true })
+      );
+    });
+    p.appendChild(card);
+  }
+  const foot = document.createElement("div");
+  foot.className = "sp-foot";
+  const log = document.createElement("button");
+  log.className = "link small";
+  log.textContent = "Mostra il log";
+  log.onclick = () => invoke("log_path").then((path) => path && window.__TAURI__.opener.revealItemInDir(path)).catch((err) => toast(String(err), { error: true }));
+  const set = document.createElement("button");
+  set.className = "link small";
+  set.textContent = "Impostazioni di sincronizzazione";
+  set.onclick = () => {
+    hideSyncPanel();
+    openSettings("sync");
+  };
+  foot.append(log, set);
+  p.appendChild(foot);
+}
+const hideSyncPanel = () => $("sync-panel").classList.add("hidden");
+$("sync-status").onclick = (ev) => {
+  ev.stopPropagation();
+  const p = $("sync-panel");
+  if (!p.classList.contains("hidden")) return hideSyncPanel();
+  const r = $("sync-status").getBoundingClientRect();
+  p.style.left = `${Math.max(8, Math.min(r.right - 360, innerWidth - 368))}px`;
+  p.style.bottom = `${innerHeight - r.top + 6}px`;
+  p.classList.remove("hidden");
+  renderSyncPanel();
+  pollStatus();
+};
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#sync-panel")) hideSyncPanel();
+});
 setInterval(pollStatus, 30000);
 
 // ------------------------------------------------------------------ barra laterale
@@ -1098,10 +1250,6 @@ $("save-search").onclick = async () => {
   $("search").value = "";
   $("save-search").classList.add("hidden");
   openView({ account: null, folder: null, role: null, view: "all", smart: id });
-};
-$("sync-indicator").onclick = $("sync-text").onclick = () => {
-  invoke("sync_now");
-  toast("Sincronizzazione avviata");
 };
 
 function currentRole() {
@@ -2911,7 +3059,7 @@ async function renderSettings() {
       const errs = Object.entries(st.errors);
       info.innerHTML = `
         <div class="set-row"><div class="txt">Ultima sincronizzazione</div><div class="muted">${st.last_sync ? fmtDate(st.last_sync, true) : "mai"}${st.syncing ? " · in corso" : ""}</div></div>
-        ${errs.map(([a, e]) => `<div class="set-row"><div class="txt">${esc(a)}<div class="hint error">${esc(e)}</div></div></div>`).join("")}
+        ${errs.map(([a, e]) => `<div class="set-row"><div class="txt">${esc(acctLabel(a))}<div class="hint error">${esc(e.title)}${e.folder ? ` (cartella «${esc(e.folder)}»)` : ""}</div><div class="hint">${esc(e.hint)}</div><div class="hint"><code>${esc(e.detail)}</code></div></div></div>`).join("")}
         <div class="set-row"><div class="txt">Cache locale<div class="hint">${st.cached_messages} intestazioni, ${st.cached_bodies} messaggi completi</div></div><div class="muted">${fmtSize(st.cache_bytes)}</div></div>`;
       add(info);
       const b1 = document.createElement("button");
@@ -3058,6 +3206,7 @@ document.addEventListener("keydown", (e) => {
     if (open("move-dialog")) return $("move-dialog").classList.add("hidden");
     if (open("sidebar-picker")) return $("sidebar-picker").classList.add("hidden");
     if (open("ctx-menu")) return $("ctx-menu").classList.add("hidden");
+    if (open("sync-panel")) return hideSyncPanel();
     if (open("settings")) return closeSettings();
     if (open("setup") && state.accounts.length) return $("setup").classList.add("hidden");
   }

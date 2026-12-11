@@ -40,7 +40,10 @@ pub struct AppState {
     pub sync_tx: Mutex<Option<Sender<()>>>,
     /// Cartelle aperte dall'utente: si sincronizzano anche se non sono di sistema.
     pub opened: Mutex<HashSet<(String, String)>>,
-    pub sync_errors: Mutex<HashMap<String, String>>,
+    /// Ultimo errore di sincronizzazione di ogni account, già spiegato per l'interfaccia.
+    pub sync_errors: Mutex<HashMap<String, crate::syncerr::SyncError>>,
+    /// Ultima sincronizzazione riuscita di ogni account: (quando, durata in ms).
+    pub sync_ok: Mutex<HashMap<String, (i64, u64)>>,
     pub last_sync: Mutex<i64>,
     pub syncing: Mutex<bool>,
     /// Account con il thread IMAP IDLE avviato.
@@ -85,6 +88,7 @@ impl AppState {
             sync_tx: Mutex::new(None),
             opened: Mutex::new(HashSet::new()),
             sync_errors: Mutex::new(HashMap::new()),
+            sync_ok: Mutex::new(HashMap::new()),
             last_sync: Mutex::new(0),
             syncing: Mutex::new(false),
             idle_running: Mutex::new(HashSet::new()),
