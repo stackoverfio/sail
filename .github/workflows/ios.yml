@@ -50,8 +50,14 @@ jobs:
       - name: Build per il simulatore
         continue-on-error: true
         run: |
+          # La fase "Build Rust Code" di Xcode vuole la CLI di Tauri in ascolto: compilo la libreria a parte.
+          cargo build --manifest-path src-tauri/Cargo.toml --target x86_64-apple-ios --release --lib \
+            --features custom-protocol,tauri/custom-protocol
+          mkdir -p src-tauri/gen/apple/Externals/x86_64/release
+          cp src-tauri/target/x86_64-apple-ios/release/libsail_lib.a src-tauri/gen/apple/Externals/x86_64/release/libapp.a
+          sed -i '' 's/shellScript = ".*xcode-script.*";/shellScript = "true";/' src-tauri/gen/apple/sail.xcodeproj/project.pbxproj
           xcodebuild -project src-tauri/gen/apple/sail.xcodeproj -scheme sail_iOS -configuration release \
-            -sdk iphonesimulator -arch x86_64 -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -20
+            -sdk iphonesimulator -arch x86_64 -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -30
       - name: Avvio nel simulatore
         continue-on-error: true
         run: |
