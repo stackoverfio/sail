@@ -484,7 +484,13 @@ pub fn print_payload(state: tauri::State<'_, Shared>) -> String {
 
 #[tauri::command]
 pub fn print_now(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.print().map_err(|e| e.to_string())
+    #[cfg(desktop)]
+    return window.print().map_err(|e| e.to_string());
+    #[cfg(mobile)]
+    {
+        let _ = window;
+        Err("Stampa non disponibile su iOS".into())
+    }
 }
 
 // ---------------------------------------------------------------- notifiche con azioni
@@ -514,6 +520,7 @@ pub fn setup_notifications(app: &AppHandle, st: Shared) {
             }
             _ => {
                 if let Some(w) = handle.get_webview_window("main") {
+                    #[cfg(desktop)]
                     let _ = w.unminimize();
                     let _ = w.show();
                     let _ = w.set_focus();
