@@ -1,0 +1,71 @@
+# Compila Sail per iPhone/iPad: un .ipa NON firmato, da installare con AltStore/SideStore
+# (che lo firma con il tuo Apple ID). Avvio manuale: Actions → "iOS" → Run workflow.
+# Il progetto Xcode (src-tauri/gen/apple) viene generato qui a ogni build.
+name: iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm install
+      - name: Progetto Xcode
+        run: |
+          npm run tauri -- ios init --ci
+          npm run tauri -- icon src-tauri/icons/ios-1024.png
+      - name: Build .ipa (non firmato)
+        run: npm run tauri -- ios build --no-sign --features custom-protocol --target aarch64
+      - name: Impacchetta
+        run: |
+          mkdir -p out
+          IPA=$(find src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          if [ -n "$IPA" ]; then
+            cp "$IPA" out/Sail.ipa
+          else
+            APP=$(find src-tauri/gen/apple/build -path '*.xcarchive/Products/Applications/*.app' -maxdepth 6 | head -1)
+            [ -z "$APP" ] && APP=$(find src-tauri/gen/apple/build -name '*.app' -type d | head -1)
+            mkdir -p Payload && cp -R "$APP" Payload/
+            zip -qry out/Sail.ipa Payload
+          fi
+          unzip -l out/Sail.ipa | head -20
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sail-ios
+          path: out/Sail.ipa
+          if-no-files-found: error
+
+      # Verifica: stessa app per il simulatore, avviata e fotografata.
+      - name: Build per il simulatore
+        continue-on-error: true
+        run: npm run tauri -- ios build --debug --features custom-protocol --target aarch64-sim --no-sign || true
+      - name: Avvio nel simulatore
+        continue-on-error: true
+        run: |
+          find src-tauri/gen/apple/build -name '*.app' -type d
+          APP=$(find src-tauri/gen/apple/build -path '*sim*' -name '*.app' -type d | head -1)
+          [ -z "$APP" ] && APP=$(find src-tauri/gen/apple -path '*iphonesimulator*' -name '*.app' -type d | head -1)
+          DEV=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          xcrun simctl boot "$DEV"
+          xcrun simctl install "$DEV" "$APP"
+          xcrun simctl launch "$DEV" dev.andrea.sail
+          sleep 25
+          mkdir -p shots
+          xcrun simctl io "$DEV" screenshot shots/avvio.png
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: sail-ios-screenshot
+          path: shots/
+          if-no-files-found: ignore

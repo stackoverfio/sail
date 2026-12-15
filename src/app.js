@@ -1091,6 +1091,7 @@ function viewTitle() {
 }
 
 function openView(v) {
+  setPane("list");
   state.view = v;
   state.selected = null;
   $("search").value = "";
@@ -1491,7 +1492,17 @@ function showGatekeeper() {
 
 // ------------------------------------------------------------------ lettura conversazione
 
+// Schermo stretto (iPhone): una colonna alla volta, cartelle / elenco / conversazione.
+function setPane(p) {
+  $("app").dataset.pane = p;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".m-back");
+  if (b) setPane(b.dataset.pane);
+});
+
 function showThread(on) {
+  setPane(on ? "reader" : "list");
   $("bulk").classList.add("hidden");
   $("reader-empty").classList.toggle("hidden", on);
   $("reader-content").classList.toggle("hidden", !on);

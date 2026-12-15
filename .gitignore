@@ -3,3 +3,4 @@ src-tauri/gen/schemas/
 .DS_Store
 src-tauri/google_oauth.json
 dist/
+node_modules/
