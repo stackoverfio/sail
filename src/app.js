@@ -607,6 +607,10 @@ async function loadFolders() {
 }
 
 const multi = () => state.accounts.length > 1;
+/** iPhone e finestre strette: una colonna alla volta, con il menu a scorrimento. */
+const narrow = matchMedia("(max-width: 760px)");
+narrow.addEventListener("change", () => renderFolders());
+const fmtCount = (n) => (narrow.matches && n > 999 ? "999+" : n);
 const unifiedOn = () => S().unified_inbox !== false || !multi();
 /** Cartella di sistema di un account (l'archivio di Gmail è "Tutti i messaggi"). */
 function roleFolder(email, role) {
@@ -696,7 +700,7 @@ function sideItem(key, { label, icon, level = 0, expandable = false, dot = null,
     `<span class="chev ${expandable ? "" : "none"} ${open ? "open" : ""}">${expandable ? ICON.chevron : ""}</span>` +
     (dot ? `<span class="acct-dot" style="background:${dot}"></span>` : `<span class="ico">${icon ?? keyIcon(key)}</span>`) +
     `<span class="label"${title ? ` title="${esc(title)}"` : ""}>${esc(label ?? keyLabel(key))}</span>` +
-    (count ? `<span class="count">${count}</span>` : "");
+    (count ? `<span class="count">${fmtCount(count)}</span>` : "");
   el.onclick = (e) => {
     if (e.target.closest(".chev") && expandable) {
       ui.expanded[key] = !open;
@@ -791,6 +795,34 @@ function roleGroup(nav, role, level = 0, fav = false) {
   }
 }
 
+/** Menu su iPhone: la Posta in arrivo in testa, con sotto gli account (colore, titolo, non lette). */
+function inboxHead(nav) {
+  const key = "role:inbox";
+  const accounts = state.accounts.filter((a) => roleFolder(a.email, "inbox"));
+  if (!accounts.length) return;
+  const open = multi() && (ui.expanded[key] ?? true);
+  const unified = unifiedOn();
+  const toggle = () => {
+    ui.expanded[key] = !open;
+    saveUi();
+    renderFolders();
+  };
+  const el = document.createElement("div");
+  el.className = "inbox-head" + (unified && isActive(keyView(key)) ? " active" : "");
+  el.innerHTML =
+    `<button class="ih-main"><span class="ico">${ICON.inbox}</span><span class="ih-text"><b>${ROLE_LABEL.inbox}</b><span>${esc(multi() ? "Tutti gli account" : acctLabel(accounts[0].email))}</span></span></button>` +
+    (multi() ? `<button class="ih-toggle" aria-expanded="${open}" aria-label="${open ? "Nascondi" : "Mostra"} gli account"><span class="chev ${open ? "open" : ""}">${ICON.chevron}</span></button>` : "");
+  el.querySelector(".ih-main").onclick = () => (unified ? openView(keyView(key)) : toggle());
+  if (multi()) el.querySelector(".ih-toggle").onclick = toggle;
+  nav.appendChild(el);
+  if (!open) return;
+  for (const a of accounts) {
+    const row = sideItem(`role:inbox@@${a.email}`, { label: acctLabel(a.email), dot: a.color || "#888", title: a.email });
+    row.classList.add("inbox-acct");
+    nav.appendChild(row);
+  }
+}
+
 function sectionHead(nav, id, title, extra = "") {
   const closed = !!ui.sections[id];
   const h = document.createElement("div");
@@ -828,7 +860,8 @@ function renderFolders() {
   const favs = (S().sidebar_favorites || []).filter((k) => k !== "role:inbox");
 
   // Posta in arrivo + voci fissate
-  roleGroup(nav, "inbox");
+  if (narrow.matches) inboxHead(nav);
+  else roleGroup(nav, "inbox");
   for (const k of favs) {
     if (k.startsWith("role:") && !k.includes("@@")) roleGroup(nav, k.slice(5), 0, true);
     else if (state.folders.some((f) => k === viewKey({ account: f.account, folder: f.name }))) nav.appendChild(sideItem(k, { label: keyLabel(k, true), fav: true }));
@@ -848,7 +881,8 @@ function renderFolders() {
   if (sectionHead(nav, "folders", "Cartelle")) {
     for (const a of state.accounts) {
       const key = `acct:${a.email}`;
-      const open = ui.expanded[key] ?? true;
+      // Sul telefono gli account partono chiusi: con molti indirizzi il menu sarebbe infinito.
+      const open = ui.expanded[key] ?? !narrow.matches;
       const el = document.createElement("div");
       el.className = "folder acct-row";
       el.innerHTML = `<span class="chev ${open ? "open" : ""}">${ICON.chevron}</span><span class="acct-dot" style="background:${a.color || "#888"}"></span><span class="label" title="${esc(a.email)}">${esc(acctLabel(a.email))}</span>`;
@@ -1493,6 +1527,7 @@ function showGatekeeper() {
 // ------------------------------------------------------------------ lettura conversazione
 
 // Schermo stretto (iPhone): una colonna alla volta, cartelle / elenco / conversazione.
+// Il menu (cartelle) è un pannello che scorre sopra l'elenco.
 function setPane(p) {
   $("app").dataset.pane = p;
 }
@@ -1500,9 +1535,30 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest(".m-back");
   if (b) setPane(b.dataset.pane);
 });
+$("drawer-scrim").onclick = () => setPane("list");
+// Gesti: dal bordo sinistro si apre il menu (o si torna all'elenco), verso sinistra si chiude.
+let edgeTouch = null;
+document.addEventListener("touchstart", (e) => {
+  const t = e.touches[0];
+  edgeTouch = narrow.matches && e.touches.length === 1 && !e.target.closest(".modal, .setup, .ctx-menu") ? { x: t.clientX, y: t.clientY } : null;
+}, { passive: true });
+document.addEventListener("touchend", (e) => {
+  if (!edgeTouch) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - edgeTouch.x;
+  const horizontal = Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(t.clientY - edgeTouch.y);
+  const fromEdge = edgeTouch.x < 28;
+  edgeTouch = null;
+  if (!horizontal) return;
+  const pane = $("app").dataset.pane || "list";
+  if (pane === "sidebar" && dx < 0) setPane("list");
+  else if (fromEdge && dx > 0 && pane !== "sidebar") setPane(pane === "reader" ? "list" : "sidebar");
+}, { passive: true });
 
 function showThread(on) {
-  setPane(on ? "reader" : "list");
+  // Un aggiornamento in background non deve chiudere il menu aperto.
+  if (on) setPane("reader");
+  else if ($("app").dataset.pane === "reader") setPane("list");
   $("bulk").classList.add("hidden");
   $("reader-empty").classList.toggle("hidden", on);
   $("reader-content").classList.toggle("hidden", !on);
@@ -1680,26 +1736,29 @@ function messageCard(m, collapsed) {
   const body = document.createElement("div");
   body.className = "card-body";
   const frame = document.createElement("iframe");
-  frame.setAttribute("sandbox", "allow-same-origin");
+  // WebKit (macOS, iOS) non esegue nemmeno i nostri listener (clic sui link, "•••") in un frame
+  // senza allow-scripts. Gli script contenuti nella mail restano bloccati dalla CSP qui sotto.
+  frame.setAttribute("sandbox", "allow-same-origin allow-scripts");
   frame.setAttribute("referrerpolicy", "no-referrer");
   const html = remoteOk ? m.html : blockImages(m.html);
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank">
+  frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'"><meta charset="utf-8"><base target="_blank">
     <style>body{font-family:-apple-system,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#1d1f23;margin:16px;word-wrap:break-word;overflow-y:hidden}
     img{max-width:100%;height:auto}blockquote{border-left:3px solid #d1d5db;margin:0;padding-left:12px;color:#555}pre{white-space:pre-wrap}</style>
     </head><body>${html}</body></html>`;
   frame.onload = () => {
     const doc = frame.contentDocument;
     if (!doc) return;
+    linkify(doc);
     collapseQuotes(doc, frame);
     fitFrame(frame);
     doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", () => fitFrame(frame)));
     doc.addEventListener("click", (e) => {
-      const a = e.target.closest?.("a[href]");
+      const a = e.target.closest?.("a[href], area[href]");
       if (!a) return;
       e.preventDefault();
       const href = a.getAttribute("href");
       if (/^mailto:/i.test(href)) openComposer({ to: decodeURIComponent(href.slice(7).split("?")[0]) });
-      else if (/^https?:/i.test(href)) openUrl(href);
+      else if (/^https?:/i.test(href)) openUrl(href).catch((err) => toast(String(err), { error: true }));
     });
   };
   body.appendChild(frame);
@@ -1755,6 +1814,33 @@ function messageCard(m, collapsed) {
   }
   card.appendChild(actions);
   return card;
+}
+
+/** Indirizzi web scritti come testo semplice: diventano link cliccabili. */
+function linkify(doc) {
+  const re = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (/https?:\/\/|www\./i.test(n.data) && !n.parentElement.closest("a, style, script, textarea")) nodes.push(n);
+  }
+  for (const n of nodes) {
+    const out = doc.createDocumentFragment();
+    let last = 0;
+    for (const hit of n.data.matchAll(re)) {
+      // La punteggiatura finale (e la parentesi non aperta nell'indirizzo) non fa parte del link.
+      let url = hit[0].replace(/[.,;:!?'*\]]+$/, "");
+      if (url.endsWith(")") && !url.includes("(")) url = url.replace(/\)+[.,;:!?]*$/, "");
+      const a = doc.createElement("a");
+      a.href = /^www\./i.test(url) ? "https://" + url : url;
+      a.textContent = url;
+      out.append(n.data.slice(last, hit.index), a);
+      last = hit.index + url.length;
+    }
+    out.append(n.data.slice(last));
+    n.replaceWith(out);
+  }
 }
 
 /** Testo citato compresso dietro un pulsante "•••", come nei client moderni. */
@@ -2650,7 +2736,10 @@ const closeSettings = () => {
   $("settings").classList.add("hidden");
   refreshAll();
 };
-$("settings-btn").onclick = () => openSettings();
+$("settings-btn").onclick = () => {
+  if ($("app").dataset.pane === "sidebar") setPane("list");
+  openSettings();
+};
 listen("menu", (e) => {
   if (e.payload === "settings") $("settings").classList.contains("hidden") ? openSettings() : closeSettings();
   else if (e.payload === "compose") $("compose-btn").click();
