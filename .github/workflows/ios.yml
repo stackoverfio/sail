@@ -5,10 +5,16 @@ name: iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner (macos-15-intel se la coda arm64 è piena, ma è molto più lento)
+        type: choice
+        options: [macos-latest, macos-15-intel]
+        default: macos-latest
 
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -16,10 +22,11 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,x86_64-apple-ios
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ inputs.runner }}
       - run: npm install
       - name: Progetto Xcode
         run: |
@@ -46,20 +53,39 @@ jobs:
           path: out/Sail.ipa
           if-no-files-found: error
 
-      # Verifica: stessa app per il simulatore, avviata e fotografata.
-      - name: Build per il simulatore
-        continue-on-error: true
+  # Verifica: stessa app per il simulatore, avviata e fotografata.
+  simulatore:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ inputs.runner }}
+      - run: npm install
+      - name: Progetto Xcode
         run: |
+          npm run tauri -- ios init --ci
+          npm run tauri -- icon src-tauri/icons/ios-1024.png
+      - name: Build per il simulatore
+        run: |
+          set -o pipefail
+          if [ "$(uname -m)" = arm64 ]; then ARCH=arm64; T=aarch64-apple-ios-sim; else ARCH=x86_64; T=x86_64-apple-ios; fi
           # La fase "Build Rust Code" di Xcode vuole la CLI di Tauri in ascolto: compilo la libreria a parte.
-          cargo build --manifest-path src-tauri/Cargo.toml --target x86_64-apple-ios --release --lib \
+          cargo build --manifest-path src-tauri/Cargo.toml --target $T --release --lib \
             --features custom-protocol,tauri/custom-protocol
-          mkdir -p src-tauri/gen/apple/Externals/x86_64/release
-          cp src-tauri/target/x86_64-apple-ios/release/libsail_lib.a src-tauri/gen/apple/Externals/x86_64/release/libapp.a
+          mkdir -p src-tauri/gen/apple/Externals/$ARCH/release
+          cp src-tauri/target/$T/release/libsail_lib.a src-tauri/gen/apple/Externals/$ARCH/release/libapp.a
           sed -i '' 's/shellScript = ".*xcode-script.*";/shellScript = "true";/' src-tauri/gen/apple/sail.xcodeproj/project.pbxproj
           xcodebuild -project src-tauri/gen/apple/sail.xcodeproj -scheme sail_iOS -configuration release \
-            -sdk iphonesimulator -arch x86_64 -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -30
+            -sdk iphonesimulator -arch $ARCH -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build | tail -30
       - name: Avvio nel simulatore
-        continue-on-error: true
         run: |
           APP=$(find dd -path '*iphonesimulator*' -name '*.app' -type d | head -1)
           echo "App: $APP"
