@@ -104,6 +104,27 @@ serve a revocare l'accesso e a evitare letture da client configurati per errore,
 gira già con il tuo utente (potrebbe leggere anche la configurazione del client). Ogni chiamata finisce in
 `sail.log`, senza il testo delle bozze.
 
+## Configurazione su più dispositivi
+
+**Impostazioni → Dispositivi** salva la configurazione cifrata nella cartella `Sail Sync` della casella principale
+(nascosta in Sail, visibile negli altri client). Su un dispositivo nuovo bastano l'indirizzo principale, la sua
+password e la passphrase generata da Sail, da scrivere o, su iPhone, da inquadrare con un QR. Nessun server oltre
+alla tua casella.
+
+- **Si sincronizza**: account (server, password per le app, accessi Google e client OAuth), firme, modelli, nomi
+  mittente, cartelle smart, barra laterale, mittenti bloccati e prioritari, conversazioni silenziate e posticipate,
+  preferenze
+- **Resta sul dispositivo**: invii programmati e follow-up (partirebbero due volte), server MCP, spaziatura e
+  dimensione del testo, cache della posta
+- **Conflitti**: per ogni voce vince la modifica più recente; le firme si confrontano una per una
+- **Cifratura**: XChaCha20-Poly1305, chiave derivata con HKDF-SHA256 da una passphrase casuale di 115 bit, che sta nel
+  Portachiavi. Chi entra nella casella non legge la configurazione, ma può cancellarla: un dispositivo attivo la ricrea
+- Chi ha la passphrase e accesso alla casella legge anche le password degli altri account. Se perdi un dispositivo,
+  cambia la passphrase **e** le password per le app
+
+Le prove tra due dispositivi (`cargo test -- --ignored`) richiedono un server IMAP di test in `SAIL_TEST_IMAP`,
+vedi `src-tauri/src/profile/tests.rs`.
+
 ## Limiti
 
 - OAuth solo per Google (Outlook.com non funziona ancora)
@@ -116,6 +137,7 @@ gira già con il tuo utente (potrebbe leggere anche la configurazione del client
 - `src-tauri/src/google.rs`: accesso con Google (OAuth 2.0, PKCE, rinnovo token)
 - `src-tauri/src/main.rs`: comandi Tauri che l'interfaccia chiama
 - `src-tauri/src/features.rs`: ricerca, Gatekeeper, bozze, invio programmato, disiscrizione, stampa, notifiche
+- `src-tauri/src/profile.rs`: configurazione cifrata condivisa tra i dispositivi
 - `src-tauri/src/mcp.rs`: server MCP (`sail --mcp`)
 - `src-tauri/src/idle.rs`: IMAP IDLE per la posta in arrivo in tempo reale
 - `src-tauri/src/db.rs`, `sync.rs`: cache SQLite e sincronizzazione

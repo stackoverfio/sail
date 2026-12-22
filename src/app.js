@@ -205,14 +205,25 @@ function showSetup(adding) {
   $("setup-title").textContent = adding ? "Aggiungi un account" : "Benvenuto in Sail";
   $("setup-close").classList.toggle("hidden", !adding);
   $("google-creds").classList.toggle("hidden", state.googleBuiltin);
+  $("setup-form").classList.remove("hidden");
+  $("setup-restore").classList.add("hidden");
+  // Il client OAuth arrivato con la configurazione vale anche per i prossimi account Google.
+  const g = state.accounts.find((a) => a.auth === "google" && a.oauth_client_id);
+  if (g && !$("g-client-id").value) {
+    $("g-client-id").value = g.oauth_client_id;
+    $("g-client-secret").value = g.oauth_client_secret || "";
+  }
   $("setup").classList.remove("hidden");
 }
 $("setup-close").onclick = () => $("setup").classList.add("hidden");
 
 async function accountAdded(cfg) {
-  $("setup").classList.add("hidden");
+  const first = $("app").classList.contains("hidden");
   $("password").value = "";
   state.accounts = state.accounts.filter((a) => a.email !== cfg.email).concat(cfg);
+  // Primo account su questo dispositivo: può esserci la configurazione di un altro.
+  if (first && (await invoke("profile_probe", { email: cfg.email }).catch(() => false))) return showRestore(cfg.email);
+  $("setup").classList.add("hidden");
   toast(`Account ${cfg.email} collegato: sincronizzazione in corso…`, { ms: 4000 });
   if ($("app").classList.contains("hidden")) startApp();
   else refreshAll();
@@ -237,7 +248,7 @@ $("setup-form").addEventListener("submit", async (e) => {
   btn.textContent = "Connessione in corso…";
   $("setup-error").classList.add("hidden");
   try {
-    accountAdded(await invoke("setup_account", { config, password: $("password").value }));
+    await accountAdded(await invoke("setup_account", { config, password: $("password").value }));
   } catch (err) {
     $("setup-error").textContent = String(err);
     $("setup-error").classList.remove("hidden");
@@ -300,7 +311,7 @@ $("google-btn").addEventListener("click", async () => {
   try {
     const cfg = await invoke("google_sign_in", { clientId, clientSecret });
     status.classList.add("hidden");
-    accountAdded(cfg);
+    await accountAdded(cfg);
   } catch (err) {
     status.textContent = String(err);
     status.className = "small error";
@@ -308,6 +319,243 @@ $("google-btn").addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+
+// ------------------------------------------------------------------ configurazione tra dispositivi
+
+/** Lettore di QR: c'è solo su iPhone e iPad. */
+const barcode = window.__TAURI__.barcodeScanner;
+
+/** Inquadra il QR di un altro dispositivo. Restituisce {pass, email}, o null se annullato. */
+async function scanProfileQr() {
+  let perm = await barcode.checkPermissions();
+  if (perm !== "granted") perm = await barcode.requestPermissions();
+  if (perm !== "granted") throw "Consenti a Sail l'uso della fotocamera in Impostazioni di iOS, oppure scrivi la passphrase a mano";
+  const root = document.documentElement;
+  root.classList.add("scanning");
+  $("scanner").classList.remove("hidden");
+  let cancelled = false;
+  try {
+    const aborted = new Promise((res) => ($("scanner-cancel").onclick = () => {
+      cancelled = true;
+      barcode.cancel().catch(() => {});
+      res(null);
+    }));
+    const r = await Promise.race([barcode.scan({ windowed: true, formats: [barcode.Format.QRCode] }), aborted]);
+    if (!r) return null;
+    const m = /^sail-sync:1:([0-9A-Z]+):(.+)$/.exec(r.content);
+    if (!m) throw "Questo QR non è di Sail";
+    return { pass: m[1], email: m[2] };
+  } catch (e) {
+    if (cancelled) return null;
+    throw e;
+  } finally {
+    root.classList.remove("scanning");
+    $("scanner").classList.add("hidden");
+  }
+}
+
+/** Campo per la passphrase, con il QR dove c'è la fotocamera. `onDone` riceve le voci aggiornate. */
+function passphraseForm(email, label, onDone) {
+  const f = document.createElement("form");
+  f.className = "pass-form";
+  f.innerHTML = `
+    <input class="pass-in" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="Passphrase" spellcheck="false" autocomplete="off" autocapitalize="characters" autocorrect="off" />
+    <p class="error small hidden"></p>
+    <div class="pass-actions"><button class="primary" type="submit">${esc(label)}</button>${barcode ? `<button type="button" class="pass-scan">Inquadra il QR</button>` : ""}</div>`;
+  const input = f.querySelector(".pass-in");
+  const error = f.querySelector(".error");
+  const btn = f.querySelector(".primary");
+  const showError = (e) => {
+    error.textContent = e?.message || String(e);
+    error.classList.remove("hidden");
+  };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (!input.value.trim()) return input.focus();
+    error.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Collegamento in corso…";
+    try {
+      const n = await invoke("profile_enable", { email, passphrase: input.value, replace: false });
+      await reloadProfile();
+      onDone(n);
+    } catch (e) {
+      showError(e);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  };
+  if (barcode) f.querySelector(".pass-scan").onclick = async () => {
+    error.classList.add("hidden");
+    try {
+      const r = await scanProfileQr();
+      if (!r) return;
+      if (r.email.toLowerCase() !== email.toLowerCase()) return showError(`Questo QR è della casella ${r.email}, non di ${email}`);
+      input.value = r.pass;
+      f.requestSubmit();
+    } catch (e) {
+      showError(e);
+    }
+  };
+  return f;
+}
+
+function showRestore(email) {
+  $("setup-form").classList.add("hidden");
+  $("setup-restore").classList.remove("hidden");
+  $("setup").classList.remove("hidden");
+  const enter = () => {
+    $("setup").classList.add("hidden");
+    startApp();
+  };
+  $("restore-form").replaceChildren(passphraseForm(email, "Ripristina la configurazione", () => {
+    enter();
+    const n = state.accounts.length;
+    toast(`Configurazione ripristinata: ${n === 1 ? "1 account" : `${n} account`}. Scarico la posta…`, { ms: 5000 });
+  }));
+  $("restore-skip").onclick = enter;
+}
+
+/** Rilegge account e impostazioni dal core. Gli oggetti già in uso si aggiornano sul posto:
+ *  un campo aperto nelle Impostazioni continua a scrivere nella voce giusta. */
+async function reloadProfile() {
+  const s = await invoke("get_state");
+  const keep = (old, list, id) => list.map((x) => {
+    const o = (old || []).find((y) => y[id] === x[id]);
+    return o ? Object.assign(o, x) : x;
+  });
+  for (const k of ["signatures", "templates", "smart_folders"]) s.settings[k] = keep(state.settings[k], s.settings[k], "id");
+  Object.assign(state.settings, s.settings);
+  state.accounts = keep(state.accounts, s.accounts, "email");
+  applyAppearance();
+}
+listen("profile-changed", async () => {
+  await reloadProfile();
+  if ($("app").classList.contains("hidden")) return;
+  if (!state.accounts.length) return location.reload();
+  if (state.view.account && !state.accounts.some((a) => a.email === state.view.account)) state.view = { account: null, folder: null, role: "inbox" };
+  refreshAll();
+  // Non si ridisegna sotto le dita di chi sta scrivendo.
+  const typing = $("settings-pane").contains(document.activeElement) && document.activeElement.matches("input, textarea, [contenteditable]");
+  if (!$("settings").classList.contains("hidden") && !typing) renderSettings();
+});
+
+async function renderDevices(pane, add) {
+  const st = await invoke("profile_status");
+  const btn = (text, onclick, cls = "") => {
+    const b = Object.assign(document.createElement("button"), { textContent: text, className: cls });
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await onclick(b);
+      } catch (e) {
+        toast(e?.message || String(e), { error: true });
+      } finally {
+        b.disabled = false;
+      }
+    };
+    return b;
+  };
+  const note = (html) => pane.insertAdjacentHTML("beforeend", `<p class="muted small">${html}</p>`);
+  note("Tieni uguali account, password, firme, modelli e preferenze su tutti i tuoi dispositivi. Sail salva la configurazione cifrata in una cartella della tua casella principale: nessun altro server, e senza la passphrase nessuno può leggerla.");
+
+  if (!st.primary) {
+    if (!state.accounts.length) return;
+    const pick = document.createElement("select");
+    pick.innerHTML = state.accounts.map((a) => `<option>${esc(a.email)}</option>`).join("");
+    const joinBox = document.createElement("div");
+    pick.onchange = () => joinBox.replaceChildren();
+    const start = async (replace) => {
+      try {
+        await invoke("profile_enable", { email: pick.value, passphrase: null, replace });
+      } catch (e) {
+        if (e?.kind !== "exists") throw e;
+        joinBox.replaceChildren(
+          h4("Configurazione già presente"),
+          Object.assign(document.createElement("p"), { className: "muted small", textContent: "Un altro dispositivo usa già questa casella. Inserisci la sua passphrase: gli account e le firme si uniscono, per le preferenze valgono quelle già salvate." }),
+          passphraseForm(pick.value, "Collega questo dispositivo", () => {
+            toast("Dispositivo collegato");
+            refreshAll();
+            renderSettings();
+          }),
+          btn("Ho perso la passphrase: ricomincia da questo dispositivo", async () => {
+            if (!confirm("Sostituire la configurazione salvata con quella di questo dispositivo? Gli altri dispositivi chiederanno la nuova passphrase.")) return;
+            await start(true);
+          }, "link")
+        );
+        return;
+      }
+      await renderSettings();
+      document.querySelector("#settings-pane .pass-show")?.click();
+    };
+    add(
+      row("Casella principale", "È l'indirizzo che inserirai per primo sugli altri dispositivi.", pick),
+      btn("Attiva", (b) => {
+        b.textContent = "Attivazione…";
+        return start(false).finally(() => (b.textContent = "Attiva"));
+      }, "primary pass-start"),
+      joinBox
+    );
+    return;
+  }
+
+  const badge = Object.assign(document.createElement("span"), { className: st.error ? "error small" : "muted small" });
+  badge.textContent = st.error ? "Da controllare" : st.last_ok ? `Aggiornata ${fmtDate(st.last_ok, true)}` : "In attesa della prima sincronizzazione";
+  add(row(esc(st.primary), st.error ? `<span class="error">${esc(st.error.message)}</span>` : "Casella principale", badge));
+  if (st.error?.kind === "passphrase") {
+    add(passphraseForm(st.primary, "Ricollega", () => {
+      toast("Dispositivo ricollegato");
+      refreshAll();
+      renderSettings();
+    }));
+  }
+
+  // Con la passphrase superata non c'è nulla di valido da mostrare.
+  if (st.error?.kind !== "passphrase") {
+    add(h4("Aggiungi un dispositivo"));
+    note(`Installa Sail sull'altro dispositivo e collega <b>${esc(st.primary)}</b> con la sua password: Sail chiederà questa passphrase e recupererà il resto. Su iPhone puoi inquadrare il QR.`);
+    const box = document.createElement("div");
+    box.className = "pass-box hidden";
+    const show = btn("Mostra passphrase e QR", async () => {
+      if (!box.classList.contains("hidden")) {
+        box.classList.add("hidden");
+        box.replaceChildren();
+        show.textContent = "Mostra passphrase e QR";
+        return;
+      }
+      const p = await invoke("profile_passphrase");
+      box.innerHTML = `<div class="pass-qr">${p.qr}</div><div><code class="pass-text">${esc(p.text)}</code><p class="muted small">Conservala nel tuo gestore di password. Puoi rivederla da qualsiasi dispositivo attivo; se li perdi tutti non si può recuperare, ma basta riconfigurare gli account a mano e nessuna email va persa.</p></div>`;
+      box.lastElementChild.appendChild(btn("Copia", () => navigator.clipboard.writeText(p.text).then(() => toast("Passphrase copiata"))));
+      box.classList.remove("hidden");
+      show.textContent = "Nascondi";
+    }, "pass-show");
+    add(show, box);
+  }
+
+  add(h4("Cosa si sincronizza"));
+  note("Account con server, password e accessi Google; firme, modelli e nomi mittente; cartelle smart e barra laterale; mittenti bloccati e prioritari; conversazioni silenziate e posticipate; preferenze.");
+  note("Restano su ogni dispositivo: invii programmati e promemoria, server MCP, spaziatura e dimensione del testo.");
+
+  add(h4("Gestione"));
+  add(
+    row("Cambia passphrase", "Se hai perso un dispositivo o qualcuno l'ha vista. Gli altri dispositivi chiederanno quella nuova. Chi aveva quella vecchia può però aver già letto le password: cambia anche quelle.", btn("Cambia…", async () => {
+      if (!confirm("Generare una nuova passphrase? Andrà inserita su tutti gli altri dispositivi.")) return;
+      await invoke("profile_enable", { email: st.primary, passphrase: null, replace: true });
+      await renderSettings();
+      document.querySelector("#settings-pane .pass-show")?.click();
+    })),
+    row("Disattiva qui", "Account e impostazioni restano su questo dispositivo, che smette di aggiornarsi con gli altri.", btn("Disattiva", async () => {
+      await invoke("profile_disable", { erase: false });
+      renderSettings();
+    })),
+    row("Disattiva ed elimina dalla casella", "Cancella la configurazione cifrata. Per spegnere del tutto, disattiva prima gli altri dispositivi: uno ancora attivo la ricrea.", btn("Elimina…", async () => {
+      if (!confirm("Eliminare la configurazione cifrata dalla casella?")) return;
+      await invoke("profile_disable", { erase: true });
+      renderSettings();
+    }, "danger"))
+  );
+}
 
 // ------------------------------------------------------------------ avvio
 
@@ -2722,6 +2970,7 @@ const SECTIONS = [
   ["composer", "✎", "Composer e firme"],
   ["shortcuts", "⌨", "Scorciatoie"],
   ["sync", "⟳", "Sincronizzazione"],
+  ["devices", "⇄", "Dispositivi"],
   ["mcp", "⌘", "MCP"],
   ["about", "ℹ", "Informazioni"],
 ];
@@ -2851,8 +3100,16 @@ async function renderSettings() {
         rm.className = "danger";
         rm.textContent = "Rimuovi";
         rm.onclick = async () => {
-          if (!confirm(`Rimuovere ${a.email}? Verranno cancellati credenziali e messaggi in cache su questo Mac (non sul server).`)) return;
-          await invoke("remove_account", { email: a.email });
+          const { primary } = await invoke("profile_status");
+          const also = !primary ? "" : primary === a.email
+            ? " È la casella principale: questo dispositivo smetterà di sincronizzare la configurazione, gli altri continueranno."
+            : " L'account verrà rimosso anche dagli altri tuoi dispositivi.";
+          if (!confirm(`Rimuovere ${a.email}? Verranno cancellati credenziali e messaggi in cache su questo dispositivo (non sul server).${also}`)) return;
+          try {
+            await invoke("remove_account", { email: a.email });
+          } catch (e) {
+            return toast(String(e), { error: true });
+          }
           state.accounts = state.accounts.filter((x) => x.email !== a.email);
           if (!state.accounts.length) return location.reload();
           if (state.view.account === a.email) state.view = { account: null, folder: null, role: "inbox" };
@@ -3184,6 +3441,10 @@ async function renderSettings() {
       add(wrap);
       break;
     }
+
+    case "devices":
+      await renderDevices(pane, add);
+      break;
 
     case "mcp": {
       pane.insertAdjacentHTML(

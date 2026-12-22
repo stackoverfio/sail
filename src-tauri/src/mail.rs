@@ -189,6 +189,10 @@ pub fn list_folders(s: &mut ImapSession, account: &str) -> Result<Vec<Folder>, S
             continue;
         }
         let name = n.name().to_string();
+        // La cartella con la configurazione cifrata non è posta: non si mostra.
+        if name.rsplit(n.delimiter().unwrap_or("/")).next().is_some_and(crate::profile::is_profile_folder) {
+            continue;
+        }
         if name.eq_ignore_ascii_case("INBOX") {
             role = "inbox".into();
         }
@@ -342,6 +346,11 @@ fn header_from_fetch(f: &imap::types::Fetch, folder: &str) -> Option<Header> {
         ..Default::default()
     };
     if let Some(m) = &m {
+        // Copie della configurazione in "Tutti i messaggi" o nel Cestino di Gmail. In Posta in
+        // arrivo invece si mostra tutto: nessuno deve poter spedire un messaggio invisibile.
+        if m.header_raw(crate::profile::HEADER).is_some() && !folder.eq_ignore_ascii_case("INBOX") {
+            return None;
+        }
         let (n, e) = first_addr(m.from());
         h.category = categorize(m, &e).into();
         h.from_name = n;

@@ -58,6 +58,11 @@ pub struct AppState {
     pub folder_stamps: Mutex<HashMap<(String, String), (String, Instant)>>,
     /// Una sync è stata richiesta mentre ne girava un'altra: l'indicizzazione si ferma.
     pub sync_pending: std::sync::atomic::AtomicBool,
+    /// Configurazione condivisa tra i dispositivi (profile.rs): un'operazione alla volta.
+    pub profile_lock: Mutex<()>,
+    pub profile: Mutex<crate::profile::Runtime>,
+    /// settings.json mancante o illeggibile all'avvio: i valori in uso sono quelli predefiniti.
+    pub settings_lost: std::sync::atomic::AtomicBool,
 }
 
 pub type Shared = Arc<AppState>;
@@ -79,6 +84,8 @@ impl AppState {
                 migrated = true;
             }
         }
+        let settings_readable = std::fs::read_to_string(dir.join("settings.json"))
+            .is_ok_and(|s| serde_json::from_str::<Settings>(&s).is_ok());
         let st = AppState {
             settings: Mutex::new(Settings::load(&dir.join("settings.json"))),
             db: Mutex::new(Db::open(&dir.join("cache.sqlite"))?),
@@ -97,6 +104,9 @@ impl AppState {
             secrets: Mutex::new(None),
             folder_stamps: Mutex::new(HashMap::new()),
             sync_pending: std::sync::atomic::AtomicBool::new(false),
+            profile_lock: Mutex::new(()),
+            profile: Mutex::default(),
+            settings_lost: std::sync::atomic::AtomicBool::new(!settings_readable),
             dir,
         };
         // Si riscrive accounts.json solo dopo una migrazione: così un secondo processo
@@ -155,6 +165,13 @@ impl AppState {
         self.db.lock().unwrap().remove_account(email)
     }
 
+    /// Server o credenziali cambiati: via connessioni, token e ultimo errore.
+    pub fn reset_connection(&self, email: &str) {
+        self.close_sessions(email);
+        self.tokens.lock().unwrap().remove(email);
+        self.sync_errors.lock().unwrap().remove(email);
+    }
+
     /// Chiude le connessioni IMAP aperte per un account.
     pub fn close_sessions(&self, email: &str) {
         let mut sessions = self.sessions.lock().unwrap();
@@ -177,6 +194,11 @@ impl AppState {
     fn vault(&self) -> Result<std::sync::MutexGuard<'_, Option<HashMap<String, String>>>, String> {
         let mut guard = self.secrets.lock().unwrap();
         if guard.is_some() {
+            return Ok(guard);
+        }
+        // Nei test ogni AppState è un dispositivo a sé, senza Portachiavi.
+        if cfg!(test) {
+            *guard = Some(HashMap::new());
             return Ok(guard);
         }
         let entry = keyring::Entry::new(KEYRING_SERVICE, VAULT).map_err(|e| e.to_string())?;
@@ -212,6 +234,9 @@ impl AppState {
     }
 
     fn write_vault(map: &HashMap<String, String>) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
         let json = serde_json::to_string(map).map_err(|e| e.to_string())?;
         keyring::Entry::new(KEYRING_SERVICE, VAULT)
             .and_then(|e| e.set_password(&json))
@@ -227,7 +252,12 @@ impl AppState {
         Ok(())
     }
 
-    fn remove_secret(&self, email: &str) {
+    /// Una credenziale, se c'è. Errore solo se il Portachiavi non risponde.
+    pub fn secret(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.vault()?.as_ref().and_then(|m| m.get(name).cloned()))
+    }
+
+    pub fn remove_secret(&self, email: &str) {
         if let Ok(mut guard) = self.vault() {
             let map = guard.as_mut().unwrap();
             if map.remove(email).is_some() {

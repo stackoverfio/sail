@@ -79,6 +79,12 @@ fn run_once(app: &AppHandle, st: &AppState) {
         }
         out
     });
+    // Configurazione dagli altri dispositivi: se è cambiato qualcosa l'interfaccia si
+    // aggiorna e si rifà subito un giro, che comprende gli eventuali account nuovi.
+    if crate::profile::sync(st) {
+        let _ = app.emit("profile-changed", ());
+        st.request_sync();
+    }
     *st.last_sync.lock().unwrap() = now();
     *st.syncing.lock().unwrap() = false;
     let _ = app.emit("sync-state", false);

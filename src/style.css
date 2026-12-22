@@ -681,3 +681,24 @@ button.primary { background: var(--accent); border-color: var(--accent); font-we
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {
   .sidebar, .app[data-pane="sidebar"] > .sidebar, .drawer-scrim { transition: none; }
 }
+
+/* ------------------------------------------------ configurazione tra dispositivi */
+.pass-form { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.pass-form p { margin: 0; }
+.pass-in { width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, monospace; text-transform: uppercase; }
+.pass-in::placeholder { opacity: .5; }
+.pass-start { margin-top: 12px; }
+.pass-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pass-box { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; margin: 12px 0; }
+.pass-box.hidden { display: none; }
+.pass-box > div:last-child { flex: 1 1 240px; }
+.pass-qr { background: #fff; padding: 8px; border-radius: 10px; line-height: 0; }
+.pass-qr svg { width: 180px; height: 180px; }
+.pass-text { font-size: 15px; font-weight: 600; user-select: text; -webkit-user-select: text; }
+.scanner { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: calc(env(safe-area-inset-top) + 24px) 24px calc(env(safe-area-inset-bottom) + 32px); color: #fff; text-align: center; }
+.scanner.hidden { display: none; }
+.scanner p { margin: 0; padding: 10px 14px; border-radius: 10px; background: rgba(0,0,0,.6); }
+.scanner-frame { width: min(70vw, 280px); aspect-ratio: 1; border: 3px solid #fff; border-radius: 22px; }
+.scanner button { padding: 12px 28px; font-size: 16px; }
+:root.scanning, :root.scanning body { background: transparent !important; }
+:root.scanning body > :not(.scanner) { visibility: hidden !important; }

@@ -69,7 +69,22 @@
       <p id="setup-error" class="error hidden"></p>
       <button id="setup-btn" class="primary" type="submit">Collega account</button>
     </form>
+    <!-- Secondo dispositivo: la casella contiene già una configurazione di Sail -->
+    <div id="setup-restore" class="setup-card hidden">
+      <img class="logo" src="assets/sail.svg" alt="" />
+      <h1>Bentornato in Sail</h1>
+      <p class="muted">In questa casella c'è la configurazione dei tuoi altri dispositivi: account, firme e preferenze. Per usarla serve la passphrase, che trovi su un dispositivo già attivo in <b>Impostazioni → Dispositivi</b>.</p>
+      <div id="restore-form"></div>
+      <button type="button" id="restore-skip" class="link">Continua senza, configuro a mano</button>
+    </div>
   </section>
+
+  <!-- Mirino per il QR: l'anteprima della fotocamera sta dietro la pagina, che diventa trasparente -->
+  <div id="scanner" class="scanner hidden">
+    <p>Inquadra il QR in Impostazioni → Dispositivi sull'altro dispositivo</p>
+    <div class="scanner-frame"></div>
+    <button type="button" id="scanner-cancel">Annulla</button>
+  </div>
 
   <!-- App principale -->
   <main id="app" class="app hidden">

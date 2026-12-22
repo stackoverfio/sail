@@ -9,6 +9,7 @@ mod idle;
 mod log;
 mod mail;
 mod mcp;
+mod profile;
 mod settings;
 mod state;
 mod sync;
@@ -145,7 +146,7 @@ async fn google_sign_in(
 
 #[tauri::command]
 async fn remove_account(state: tauri::State<'_, Shared>, email: String) -> Result<(), String> {
-    blocking(&state, move |st| st.forget_account(&email)).await
+    blocking(&state, move |st| profile::remove_account(st, &email)).await
 }
 
 /// Gestione cartelle: create (name = cartella madre, "" per la radice; new_name = nome),
@@ -706,6 +707,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init());
+    // Fotocamera per il QR della passphrase (Impostazioni → Dispositivi).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -769,7 +773,12 @@ pub fn run() {
             mcp_command,
             sync_now,
             sync_status,
-            clear_cache
+            clear_cache,
+            profile::profile_status,
+            profile::profile_probe,
+            profile::profile_enable,
+            profile::profile_disable,
+            profile::profile_passphrase
         ])
         .run(tauri::generate_context!())
         .expect("errore all'avvio di Sail");

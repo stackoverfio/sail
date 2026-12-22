@@ -563,6 +563,13 @@ impl Db {
         Ok(rows.flatten().collect())
     }
 
+    /// Tutte le posticipate: (account, conversazione, cartella, fino a).
+    pub fn snoozes(&self) -> Result<Vec<(String, String, String, i64)>, String> {
+        let mut st = self.conn.prepare("SELECT account,thread_id,folder,until FROM snoozed").map_err(e)?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(e)?;
+        Ok(rows.flatten().collect())
+    }
+
     fn snoozed_map(&self) -> Result<HashMap<(String, String), i64>, String> {
         let mut st = self.conn.prepare("SELECT account,thread_id,until FROM snoozed").map_err(e)?;
         let rows = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?))).map_err(e)?;
