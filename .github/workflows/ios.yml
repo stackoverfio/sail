@@ -47,6 +47,9 @@ jobs:
             zip -qry out/Sail.ipa Payload
           fi
           unzip -l out/Sail.ipa | head -20
+          # Senza questa voce iOS chiude l'app quando si apre la fotocamera per il QR.
+          unzip -q out/Sail.ipa 'Payload/*.app/Info.plist' -d controllo
+          plutil -extract NSCameraUsageDescription raw controllo/Payload/*.app/Info.plist
       - uses: actions/upload-artifact@v5
         with:
           name: sail-ios
